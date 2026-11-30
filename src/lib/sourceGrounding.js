@@ -25,6 +25,7 @@ export const groundingTypeMeta = (id) => USER_GROUNDING_TYPES.find((t) => t.id =
 
 import { fetchRaw } from '../utils.js';
 import { groundBook } from './groundBook.js';
+import { typeTOC, usableEntries } from './tocTypes.js';
 
 const clean = (s) => String(s || '').trim();
 
@@ -42,7 +43,8 @@ async function fetchJson(url, timeoutMs = 10000) {
 // A chapter list is USABLE when it has at least this many entries — enough to be
 // a real structure, not a stray heading or two.
 const MIN_CHAPTERS = 3;
-const isUsable = (toc) => parseTOC(toc).length >= MIN_CHAPTERS;
+// L5b: the shared typed rule — ≥3 chapters, or exactly 2 clean top-level units.
+const isUsable = (toc) => !!usableEntries(typeTOC(toc));
 // Rank retrieved candidates: a fuller chapter list wins (a reported list of 13 is
 // far more useful than a formal 3), tie broken by source trust.
 const SOURCE_RANK = { loc: 3, catalog: 3, openlibrary: 2, web: 1 };   // catalog = OPAC MARC 505 (typed, like LoC)

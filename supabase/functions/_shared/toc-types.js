@@ -146,6 +146,25 @@ export function toLines(entries) {
 
 export const chaptersOnly = (entries) => (entries || []).filter((e) => e.type === 'chapter');
 
+// ── L5b: when is a TOC usable? ─────────────────────────────────────────────────
+// The floor is 3 chapters — it exists to reject junk (a stray heading or two).
+// ONE exception, no wider: exactly TWO entries that both type as `part` or
+// `chapter` and are both clean (no repaired split, balanced quotes, plausible
+// length). Man's Search for Meaning IS two units ("Experiences in a concentration
+// camp" / "Logotherapy in a nutshell"). Two Part headers with no chapters under
+// them are promoted to chapters — the Part is then the divable unit.
+// Returns the entries to use, or null when the TOC is not usable.
+export function usableEntries(entries) {
+  const list = entries || [];
+  if (breakdown(list).chapter >= 3) return list;
+  const units = list.filter((e) => e.type === 'part' || e.type === 'chapter');
+  const clean = (e) => !e.split && !unbalancedQuotes(e.title) && e.title.length >= 3 && e.title.length <= 120;
+  if (list.length === 2 && units.length === 2 && units.every(clean)) {
+    return units.map((e, i) => ({ ...e, type: 'chapter', part: null, n: i + 1, ...(e.type === 'part' ? { promoted: true } : {}) }));
+  }
+  return null;
+}
+
 export function breakdown(entries) {
   const b = { front: 0, part: 0, chapter: 0, back: 0 };
   for (const e of entries || []) if (b[e.type] != null) b[e.type] += 1;

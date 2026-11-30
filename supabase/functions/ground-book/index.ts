@@ -25,7 +25,7 @@
 // fail-closed per-day cap on uncached lookups — see DAILY_CAP below.
 // verify_jwt = true (called with the PUBLIC anon key — not an auth boundary).
 import { json, kv } from '../_shared/edge.js';
-import { typeTOC, type505, toLines, breakdown, score505 } from '../_shared/toc-types.js';
+import { typeTOC, type505, toLines, breakdown, score505, usableEntries } from '../_shared/toc-types.js';
 
 const MIN = 3;
 const RETAIL = /(^|\.)(amazon|audible|barnesandnoble|bn|bookshop|booksamillion|walmart|target|ebay|abebooks|thriftbooks|bookdepository|kobo|apple|play\.google)\./i;
@@ -125,6 +125,8 @@ async function libraryOfCongress(title: string, author: string, attempts: any[])
 // record does not) and the author's surname must appear. Every matching record is
 // SCORED (tocTypes.score505) and the cleanest kept. Tier: reported.
 const RECORD_RE = /^(https?:\/\/[^/]+)\/Record\/([^/?#]+)/i;
+// OCLC-fed VuFind OPACs that carried 505s in the L1–L3 runs, searched directly.
+const VUFIND_OPACS = ['search.schlowlibrary.org', 'catalog.freelibrary.org', 'libcat.library.tamu.edu'];
 const norm = (s: string) => clean(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 // Book identity (Z-3 / L3): the app sends the SHORT title until the catalog
 // backfill fills in fullTitle, then sends "The Coffee Bean: A Simple Lesson…".
@@ -134,7 +136,7 @@ const norm = (s: string) => clean(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').t
 const searchTitle = (t: string) => clean(t).split(/\s*:\s+/)[0];
 export const matchTitle = (t: string) => norm(searchTitle(t)).replace(/^(the|a|an) /, '');
 const surnameOf = (a: string) => norm(String(a || '').split(',')[0]).split(' ').filter(Boolean).pop() || '';
-type Marc = { tag: string; subs: { code: string; value: string }[] }[];
+type Marc = { tag: string; ind1?: string; ind2?: string; subs: { code: string; value: string }[] }[];
 const decode = (s: string) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ');
 // VuFind staff view, as Firecrawl markdown: "| 505 | 0 |  | **\|a** … <br> **\|t** … |"
 export function marcFromMarkdown(md: string): Marc {
@@ -142,28 +144,37 @@ export function marcFromMarkdown(md: string): Marc {
   for (const line of String(md || '').split('\n')) {
     const m = /^\|\s*(\d{3})\s*\|/.exec(line);
     if (!m) continue;
+    const cells = line.split(/(?<!\\)\|/).map((c) => c.trim());   // ["", tag, ind1, ind2, field…]
     const re = /\*\*\\?\|([a-z0-9])\*\*/g; const hits: { code: string; at: number; end: number }[] = [];
     let h: RegExpExecArray | null;
     while ((h = re.exec(line))) hits.push({ code: h[1], at: h.index, end: h.index + h[0].length });
-    out.push({ tag: m[1], subs: hits.map((x, i) => ({ code: x.code, value: line.slice(x.end, i + 1 < hits.length ? hits[i + 1].at : line.length)
+    out.push({ tag: m[1], ind1: cells[2] || '', ind2: cells[3] || '', subs: hits.map((x, i) => ({ code: x.code, value: line.slice(x.end, i + 1 < hits.length ? hits[i + 1].at : line.length)
       .replace(/<br\s*\/?>/gi, ' ').replace(/\s*\|\s*$/, '').replace(/\\/g, '').trim() })) });
   }
   return out;
 }
-// Aspen staff view HTML: "<th>505</th><th>0</th><th> </th><td><strong>|a</strong> …</td>"
-export function marcFromAspenHtml(html: string): Marc {
+// MARC staff-view HTML, both OPAC families (L5a):
+//   Aspen : <th>245</th><th>1</th><th>4</th><td><strong>|a</strong> …</td>
+//   VuFind: <th class="marc__tag">245</th><td class="marc__ind">1</td><td class="marc__ind">4</td><td class="marc__field">…</td>
+// Tag = the first 3-digit header cell; the next two cells are the indicators;
+// the field is the LAST <td> in the row.
+export function marcFromHtml(html: string): Marc {
   const out: Marc = [];
   for (const row of String(html || '').split(/<\/tr>/i)) {
     const m = /(?:^|>)\s*(\d{3})\s*<\/th>/i.exec(row);
     if (!m) continue;
-    const td = /<td[^>]*>([\s\S]*?)(?:<\/td>|$)/i.exec(row)?.[1] || '';
+    const after = row.slice(m.index + m[0].length);
+    const ind = [...after.matchAll(/<t[hd]\b[^>]*>([^<]*)<\/t[hd]>/gi)].slice(0, 2).map((x) => decode(x[1]).trim());
+    const tds = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)(?=<\/td>|$)/gi)];
+    const td = tds.length ? tds[tds.length - 1][1] : '';
     const parts = td.split(/<strong>\s*\|([a-z0-9])\s*<\/strong>/i);
     const subs: { code: string; value: string }[] = [];
-    for (let i = 1; i + 1 < parts.length; i += 2) subs.push({ code: parts[i].toLowerCase(), value: decode(parts[i + 1].replace(/<[^>]+>/g, '')).trim() });
-    out.push({ tag: m[1], subs });
+    for (let i = 1; i + 1 < parts.length; i += 2) subs.push({ code: parts[i].toLowerCase(), value: decode(parts[i + 1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() });
+    out.push({ tag: m[1], ind1: ind[0] || '', ind2: ind[1] || '', subs });
   }
   return out;
 }
+export const marcFromAspenHtml = marcFromHtml;   // kept name: the Aspen path calls it
 const fieldSubs = (m: Marc, tag: string) => m.filter((f) => f.tag === tag).flatMap((f) => f.subs);
 // → { raw, entries }. `raw` is the 505 exactly as catalogued (|a, or the |g+|t
 // items of an enhanced 505 joined with " -- ") — never modified. `entries` is the
@@ -182,7 +193,12 @@ export function parse505(m: Marc): { raw: string; entries: any[] } {
   return { raw, entries: type505(raw) };
 }
 export function recordMatches(m: Marc, title: string, author: string): boolean {
-  const t245 = norm(fieldSubs(m, '245').filter((x) => x.code === 'a' || x.code === 'b').map((x) => x.value).join(' ')).replace(/^(the|a|an) /, '');
+  // L5a: MARC 245 ind2 = number of NONFILING characters ("The " = 4). Use it where
+  // present; only when a record lacks it fall back to stripping a leading article.
+  const f245 = m.find((f) => f.tag === '245');
+  const raw245 = fieldSubs(m, '245').filter((x) => x.code === 'a' || x.code === 'b').map((x) => x.value).join(' ');
+  const nf = /^[1-9]$/.test(String(f245?.ind2 || '').trim()) ? Number(f245!.ind2) : 0;
+  const t245 = nf ? norm(raw245.slice(nf)) : norm(raw245).replace(/^(the|a|an) /, '');
   if (!t245 || !t245.startsWith(matchTitle(title))) return false;
   const surname = surnameOf(author);
   if (!surname) return true;
@@ -212,7 +228,20 @@ async function libraryCatalogs(title: string, author: string, attempts: any[]) {
       const base = `${mm[1]}/Record/${mm[2]}`;
       if (!records.has(base)) records.set(base, { base, aspen: /aspen discovery/i.test(String(x?.description || '')) });
     }
-    const recs = [...records.values()].slice(0, 6);   // L2: score up to 6 candidates; cleanest wins
+    // L5a: DIRECT catalog search. Web search never surfaced Schlow's record for
+    // The Laws of Human Nature (it found other books' "similar items" pages and
+    // Aspen GroupedWork/OverDrive pages instead). These OCLC-fed VuFind OPACs are
+    // queried at their public /Search/Results page and their staff views fetched
+    // directly — free, no Firecrawl credit. Top 2 hits per catalog; the 245/100
+    // guard rejects any that aren't this book.
+    const direct = new Map<string, { base: string; aspen: boolean; direct: true }>();
+    await Promise.allSettled(VUFIND_OPACS.map(async (host) => {
+      const r = await fetch(`https://${host}/Search/Results?lookfor=${encodeURIComponent(`${st} ${sur}`.trim())}&type=AllFields`, { signal: AbortSignal.timeout(12000), headers: { Accept: 'text/html' } });
+      if (!r.ok) throw new Error(`${host} ${r.status}`);
+      const ids = [...new Set([...(await r.text()).matchAll(/\/Record\/([A-Za-z0-9.\-_]+)\?sid=/g)].map((x) => x[1]))].slice(0, 2);
+      for (const id of ids) { const base = `https://${host}/Record/${id}`; if (!records.has(base)) direct.set(base, { base, aspen: false, direct: true }); }
+    }));
+    const recs = [...direct.values(), ...[...records.values()].filter((x) => !direct.has(x.base))].slice(0, 8);   // L2: score candidates; cleanest wins
     if (!recs.length) { attempts.push({ source: SRC, detail: `no catalog records for this title found by search${offTitle ? ` (${offTitle} other-book page(s) skipped)` : ''}`, results: 0, transient }); return null; }
     // Aspen: the JSON staff view, direct (free). VuFind: the /Details staff view via
     // Firecrawl. A VuFind-looking page with no MARC table is retried as Aspen.
@@ -221,8 +250,13 @@ async function libraryCatalogs(title: string, author: string, attempts: any[]) {
       if (!r.ok) throw new Error(`${new URL(base).host} ${r.status}`);
       return marcFromAspenHtml(String((await r.json())?.staffView || ''));
     };
-    const fetchMarc = async ({ base, aspen }: { base: string; aspen: boolean }): Promise<{ base: string; marc: Marc; via: string }> => {
+    const fetchMarc = async ({ base, aspen, direct: isDirect }: { base: string; aspen: boolean; direct?: boolean }): Promise<{ base: string; marc: Marc; via: string }> => {
       if (aspen) { try { return { base, marc: await aspenView(base), via: 'aspen' }; } catch { /* fall through to VuFind */ } }
+      // VuFind staff view fetched directly (free); Firecrawl only if that fails.
+      try {
+        const r = await fetch(`${base}/Details`, { signal: AbortSignal.timeout(15000), headers: { Accept: 'text/html' } });
+        if (r.ok) { const marc = marcFromHtml(await r.text()); if (marc.some((f) => f.tag === '245')) return { base, marc, via: isDirect ? 'vufind-direct' : 'vufind' }; }
+      } catch { /* fall through to Firecrawl */ }
       const sc = await fc('scrape', { url: `${base}/Details`, formats: ['markdown'], onlyMainContent: true }, 30000);
       const marc = marcFromMarkdown(String(sc.data?.markdown || ''));
       if (marc.some((f) => f.tag === '245')) return { base, marc, via: 'vufind' };
@@ -231,7 +265,7 @@ async function libraryCatalogs(title: string, author: string, attempts: any[]) {
     // At most 2 record fetches in flight: 6 parallel lookups × 6 scrapes tripped
     // Firecrawl's rate limit (429) across most of the L3 pre-warm.
     const got: PromiseSettledResult<{ base: string; marc: Marc; via: string }>[] = [];
-    for (let i = 0; i < recs.length; i += 2) got.push(...await Promise.allSettled(recs.slice(i, i + 2).map(fetchMarc)));
+    for (let i = 0; i < recs.length; i += 4) got.push(...await Promise.allSettled(recs.slice(i, i + 4).map(fetchMarc)));   // direct fetches are free; Firecrawl is only the per-record fallback
     let best: any = null; const seen: string[] = []; const candidates: any[] = [];
     got.forEach((r, i) => {
       const host = new URL(recs[i].base).hostname;
@@ -243,12 +277,14 @@ async function libraryCatalogs(title: string, author: string, attempts: any[]) {
       const { base, marc, via } = r.value;
       if (!marc.some((f) => f.tag === '505')) { seen.push(`${host}: no 505`); return; }
       if (!recordMatches(marc, title, author)) { seen.push(`${host}: 245/100 is a different book`); return; }
-      const { raw, entries } = parse505(marc);
+      const { raw, entries: typed } = parse505(marc);
+      const usable = usableEntries(typed);           // L5b: ≥3 chapters, or 2 clean units
+      const entries = usable || typed;
       const sc = score505(raw); const b = breakdown(entries);
       seen.push(`${host} (${via}): score ${sc.score} — ${sc.reasons.join(', ')}`);
       candidates.push({ host, url: base, via, score: sc.score, reasons: sc.reasons, breakdown: b });
       // L2: SCORE the candidates and keep the cleanest, not the first that passes.
-      if (b.chapter >= MIN && (!best || sc.score > best.score || (sc.score === best.score && b.chapter > best.breakdown.chapter)))
+      if (usable && (!best || sc.score > best.score || (sc.score === best.score && b.chapter > best.breakdown.chapter)))
         best = { toc: toLines(entries), entries, breakdown: b, score: sc.score, raw505: raw, source: 'catalog', sourceLabel: `Library catalog (${host}, MARC 505)`, url: base };
     });
     attempts.push({ source: SRC, detail: `${recs.length} record(s)${offTitle ? ` (+${offTitle} other-book page(s) skipped)` : ''}: ${seen.join('; ')}`, results: best ? 1 : 0, candidates, transient });
@@ -372,12 +408,12 @@ Deno.serve(async (req: Request) => {
   const [ol, loc, cat] = await Promise.all([openLibrary(searchTitle(title), author, a1), libraryOfCongress(searchTitle(title), author, a2), libraryCatalogs(title, author, a3)]);
   attempts.push(...a1, ...a2, ...a3);
   const publishers = [rawPublisher, ...(ol.publishers || [])].filter(Boolean);
-  const typed = (c: any) => { if (!c || c.entries) return c; const entries = typeTOC(c.toc); return { ...c, entries, breakdown: breakdown(entries), toc: toLines(entries) }; };
+  const typed = (c: any) => { if (!c || c.entries) return c; const t = typeTOC(c.toc); const entries = usableEntries(t) || t; return { ...c, entries, usable: !!usableEntries(t), breakdown: breakdown(entries), toc: toLines(entries) }; };
   const cands = [ol.best, loc, cat].filter(Boolean).map(typed) as any[];
-  if (!cands.some((c) => (c.breakdown?.chapter ?? c.toc.length) >= MIN)) { const fc = await firecrawlPublisher(title, author, publishers, attempts); if (fc) cands.push(typed(fc)); }
+  if (!cands.some((c) => c.source === 'catalog' || c.usable)) { const fc = await firecrawlPublisher(title, author, publishers, attempts); if (fc) cands.push(typed(fc)); }
   // A typed MARC 505 (catalog / LoC) beats a longer HTML-scraped list.
   const RANK: Record<string, number> = { catalog: 3, loc: 3, openlibrary: 2, publisher: 1 };
-  const best = cands.sort((a, b) => (RANK[b.source] || 0) - (RANK[a.source] || 0) || (b.breakdown?.chapter || 0) - (a.breakdown?.chapter || 0))[0] || null;
+  const best = cands.filter((c) => c.source === 'catalog' || c.usable).sort((a, b) => (RANK[b.source] || 0) - (RANK[a.source] || 0) || (b.breakdown?.chapter || 0) - (a.breakdown?.chapter || 0))[0] || null;
   const exists = ol.exists || !!loc || !!cat || !!body.catalogVerified;
   const state = exists ? (best ? 'verified+contents' : 'verified-exists-only') : 'unverified';
   const out = { state, toc: best?.toc || null, entries: best?.entries || null, breakdown: best?.breakdown || null, source: best?.source || null, sourceLabel: best?.sourceLabel || null, url: best?.url || null, raw505: best?.raw505 || null,

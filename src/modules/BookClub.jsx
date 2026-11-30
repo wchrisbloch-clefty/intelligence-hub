@@ -9,7 +9,7 @@ import { buildSkills } from '../lib/skills.js';
 import { loadIndex as loadDiveIndex } from '../lib/deepdives.js';
 import { toVerifiedRecord, isPostCutoff, searchBooks, mainTitle, verifyBookCached, hydrateVerifyCache } from '../lib/bookVerify.js';
 import { retrieveTOC, parseTOC, groundingTier, groundingTypeMeta } from '../lib/sourceGrounding.js';
-import { typeTOC, chaptersOnly, chapterKey, breakdown } from '../lib/tocTypes.js';
+import { typeTOC, chaptersOnly, chapterKey, breakdown, usableEntries } from '../lib/tocTypes.js';
 import { groundBook } from '../lib/groundBook.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
 import BookSuggest from './shared/BookSuggest.jsx';
@@ -65,7 +65,8 @@ const chaptersOf = (book) => {
   const userToc = ug && ['toc', 'photo-ocr'].includes(ug.type) ? ug.text : '';
   const text = userToc || book.retrievedTOC?.toc || '';
   if (!text) return empty;
-  const entries = typeTOC(text);
+  const typed = typeTOC(text);
+  const entries = usableEntries(typed) || typed;   // L5b: 2 clean units → divable chapters
   return { entries, chapters: chaptersOnly(entries), tier: userToc ? 'verified' : 'reported', legacy: parseTOC(text) };
 };
 // Per-chapter state (a dive or a progress record) by chapter-title key, falling
@@ -180,7 +181,8 @@ export function guidePersonalSection(book, grounding = {}) {
 export const buildGuidePrompt = (b, lensClause, personal = '', grounding = {}, depth = 'deep') => {
   const title = grounding.fullTitle || b.title;
   const chapters = Array.isArray(grounding.tocChapters) ? grounding.tocChapters : [];
-  const hasTOC = chapters.length >= 3;
+  // L5b: usable = ≥3 chapters, or exactly 2 clean top-level units (the same rule as retrieval).
+  const hasTOC = Array.isArray(grounding.tocEntries) && grounding.tocEntries.length ? !!usableEntries(grounding.tocEntries) : chapters.length >= 3;
   // Z-3 / L1: a typed TOC. The guide walks CHAPTERS only; the source's own Part
   // structure is kept as the top-level grouping; front/back matter is context.
   const tocEntries = Array.isArray(grounding.tocEntries) && grounding.tocEntries.length ? grounding.tocEntries : null;
@@ -544,7 +546,7 @@ export default function BookClub() {
     (async () => {
       const bid = selectedBook.id;
       const r = await groundBook({ title: selectedBook.fullTitle || selectedBook.title, author: (selectedBook.authors || []).join(', ') || selectedBook.author, publisher: selectedBook.publisher || '', catalogVerified: !!selectedBook.verified });
-      if (r && !r.unreachable && Array.isArray(r.toc) && r.toc.length >= 3) {
+      if (r && !r.unreachable && Array.isArray(r.toc) && usableEntries(typeTOC(r.toc))) {
         await patchBookById(bid, { retrievedTOC: { toc: r.toc.join('\n'), source: r.source || 'catalog', sourceLabel: r.sourceLabel || 'Library catalog' }, retrievalState: 'found' });
       }
     })();
@@ -861,7 +863,8 @@ export default function BookClub() {
       const userTocText = ug && ['toc', 'photo-ocr'].includes(ug.type) ? ug.text : '';
       // Typed (Z-3 / L1): the guide walks CHAPTERS only, grouped by the source's
       // own Part structure; front/back matter is context, never a chapter section.
-      const tocEntries = typeTOC(userTocText || rtoc?.toc || '');
+      const tocTyped = typeTOC(userTocText || rtoc?.toc || '');
+      const tocEntries = usableEntries(tocTyped) || tocTyped;
       const tocChapters = chaptersOnly(tocEntries).map((c) => c.title);
       const tocIsUser = !!userTocText;
       const userMaterial = ug && ['excerpt', 'notes'].includes(ug.type) ? ug.text : '';
