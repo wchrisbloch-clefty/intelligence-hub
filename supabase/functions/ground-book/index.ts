@@ -52,7 +52,9 @@ function parseTOC(text: string): string[] {
 // at the next heading, (3) reject page furniture, (4) refuse the whole block if
 // much of it was furniture — a near-miss is a miss, never fake grounding.
 const TOC_HEADING = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:table\s+of\s+)?contents\s*(?:\*\*|__)?\s*:?\s*$/im;
-const FURNITURE = /!\[|\*\*|https?:|isbn|publisher|pages?:|length:|on sale|price|format:|reviews?|raves?|praise|bestseller|award|winner|shortlisted|best book|photograph|product details|browse|related|share|buy|add to cart|read more|about the author|^—|\s>\s|^_.*_$/i;
+// L5 (Coffee Bean false positive on wiley.com): prices, hyphenated ISBNs, format
+// words, bare month names and purchase prompts are store-page furniture too.
+const FURNITURE = /!\[|\*\*|https?:|isbn|publisher|pages?:|length:|on sale|price|format:|reviews?|raves?|praise|bestseller|award|winner|shortlisted|best book|photograph|product details|browse|related|share|buy|add to cart|read more|about the author|^—|\s>\s|^_.*_$|[£$€¥]\s?\d|\b97[89][-\s]?\d[-\d\s]{8,}|^(hard\s?cover|paperback|e-?book|audio\s?book|kindle|series|description|details|format|edition|out of stock|in stock)$|^(january|february|march|april|may|june|july|august|september|october|november|december)$|to purchase|purchase this|^!|^\d{4}$/i;
 export function extractTOC(md: string): { toc: string[]; rejected: number } {
   const m = TOC_HEADING.exec(md || '');
   if (!m) return { toc: [], rejected: 0 };
@@ -328,6 +330,11 @@ async function firecrawlDomain(title: string, author: string, domain: string, ke
         body: JSON.stringify({ url, formats: ['markdown'], onlyMainContent: true }),
       }, 30000);
       const md: string = sc.data?.markdown || '';
+      // The page must BE this book — a publisher page for "The Coffee Bean for
+      // Kids" once grounded "The Coffee Bean". Compare the page's H1 (or its
+      // metadata title) by main-title identity, exactly as catalog 245s are.
+      const h1 = (/^#\s+(.+)$/m.exec(md)?.[1] || String(sc.data?.metadata?.title || '').split(/\s+[|–—-]\s+/)[0] || '').replace(/[*_]/g, '');
+      if (matchTitle(h1) !== matchTitle(title)) { notes.push(`${url}: page is a different book ("${h1.slice(0, 60)}")`); continue; }
       const { toc: lines, rejected } = extractTOC(md);
       if (lines.length >= MIN) { attempts.push({ source: 'Firecrawl (publisher page)', detail: url, results: 1 }); return { toc: lines, source: 'publisher', sourceLabel: `Publisher (${domain})`, url }; }
       if (rejected) notes.push(`${url}: contents block rejected (${rejected} non-chapter lines)`);
