@@ -262,10 +262,10 @@ async function libraryCatalogs(title: string, author: string, attempts: any[]) {
       if (marc.some((f) => f.tag === '245')) return { base, marc, via: 'vufind' };
       return { base, marc: await aspenView(base), via: 'aspen' };
     };
-    // At most 2 record fetches in flight: 6 parallel lookups × 6 scrapes tripped
-    // Firecrawl's rate limit (429) across most of the L3 pre-warm.
+    // ≤4 record fetches in flight. Most are direct (free); Firecrawl is only the
+    // per-record fallback (6 parallel lookups × 6 scrapes once tripped its 429).
     const got: PromiseSettledResult<{ base: string; marc: Marc; via: string }>[] = [];
-    for (let i = 0; i < recs.length; i += 4) got.push(...await Promise.allSettled(recs.slice(i, i + 4).map(fetchMarc)));   // direct fetches are free; Firecrawl is only the per-record fallback
+    for (let i = 0; i < recs.length; i += 4) got.push(...await Promise.allSettled(recs.slice(i, i + 4).map(fetchMarc)));
     let best: any = null; const seen: string[] = []; const candidates: any[] = [];
     got.forEach((r, i) => {
       const host = new URL(recs[i].base).hostname;
