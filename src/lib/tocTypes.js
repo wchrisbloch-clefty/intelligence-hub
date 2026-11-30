@@ -147,19 +147,24 @@ export const chaptersOnly = (entries) => (entries || []).filter((e) => e.type ==
 
 // ── L5b: when is a TOC usable? ─────────────────────────────────────────────────
 // The floor is 3 chapters — it exists to reject junk (a stray heading or two).
-// ONE exception, no wider: exactly TWO entries that both type as `part` or
-// `chapter` and are both clean (no repaired split, balanced quotes, plausible
-// length). Man's Search for Meaning IS two units ("Experiences in a concentration
-// camp" / "Logotherapy in a nutshell"). Two Part headers with no chapters under
-// them are promoted to chapters — the Part is then the divable unit.
+// ONE exception, no wider: exactly TWO top-level units (entries typed `part` or
+// `chapter`), both clean (no repaired split, balanced quotes, plausible length).
+// Typed front/back matter around them is structure, not junk, and is allowed:
+// Man's Search for Meaning's 505 is Foreword · Preface · "Experiences in a
+// concentration camp" · "Logotherapy in a nutshell" · Postscript 1984 · Afterword.
+// (A first reading demanded exactly two entries IN TOTAL and rejected that very
+// record live — the rule is about the units.) Part headers among the two are
+// promoted to chapters — the Part is then the divable unit.
 // Returns the entries to use, or null when the TOC is not usable.
 export function usableEntries(entries) {
   const list = entries || [];
   if (breakdown(list).chapter >= 3) return list;
-  const units = list.filter((e) => e.type === 'part' || e.type === 'chapter');
+  const isUnit = (e) => e.type === 'part' || e.type === 'chapter';
+  const units = list.filter(isUnit);
   const clean = (e) => !e.split && !unbalancedQuotes(e.title) && e.title.length >= 3 && e.title.length <= 120;
-  if (list.length === 2 && units.length === 2 && units.every(clean)) {
-    return units.map((e, i) => ({ ...e, type: 'chapter', part: null, n: i + 1, ...(e.type === 'part' ? { promoted: true } : {}) }));
+  if (units.length === 2 && units.every(clean)) {
+    let n = 0;
+    return list.map((e) => (isUnit(e) ? { ...e, type: 'chapter', part: null, n: ++n, ...(e.type === 'part' ? { promoted: true } : {}) } : e));
   }
   return null;
 }
