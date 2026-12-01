@@ -123,6 +123,20 @@ deployed on Vercel. Single user (CB).
   by a transient failure (Firecrawl 429, a search timeout) is returned `retryable`
   and never cached; record fetches run 2 at a time. BookClub asks the server for any
   book without a TOC on open (cache-first); the paid web pass stays post-cutoff only.
+- **Catalog discovery is direct first (L5a).** Web search misses real records (it
+  returns other books' "similar items" pages, Aspen GroupedWork and OverDrive pages),
+  so ground-book also queries OCLC-fed VuFind OPACs (`VUFIND_OPACS`) at their public
+  `/Search/Results` and fetches staff views directly — free. One HTML MARC parser
+  (`marcFromHtml`) serves VuFind and Aspen. 245 matching uses the **nonfiling
+  indicator** (`ind2`; "The " = 4) where present; article-stripping is the fallback.
+- **Usable TOC = ≥3 chapters, or exactly TWO clean part/chapter units** (L5b,
+  `usableEntries` in `tocTypes.js`) — typed front/back matter around them is fine (Man's
+  Search for Meaning). One shared rule in ground-book, the client chain, BookClub's
+  server-TOC effect, `chaptersOf` and the guide's `hasTOC`. Don't loosen it further.
+- **A publisher page must BE the book** — its H1/metadata title is matched by
+  identity like a 245 (a *Coffee Bean for Kids* page once grounded *The Coffee Bean*
+  with £-prices and ISBNs as "chapters"). `FURNITURE` covers prices, hyphenated
+  ISBNs, format words, bare months and purchase prompts.
 - **Repair OUR split, never the source:** run-together `Part I: X. Y` → part +
   chapter; a ` -- ` inside a quoted span re-joins. Source typos and the source's
   own numbering slips pass through; `raw505` is always verbatim.
