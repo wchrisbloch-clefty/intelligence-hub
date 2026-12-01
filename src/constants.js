@@ -30,7 +30,7 @@ export const KNOWN_BOOKS = [
   { title: "Extreme Ownership", author: "Jocko Willink", type: "leadership", color: T.textSecondary },
   { title: "Chip War", author: "Chris Miller", type: "systems", color: T.textSecondary },
   { title: "The New Map", author: "Daniel Yergin", type: "systems", color: T.textSecondary },
-  { title: "Winning", author: "Jack Welch", type: "business", color: T.textSecondary },
+  { title: "Winning", author: "Tim S. Grover", type: "business", color: T.textSecondary },
   { title: "Never Split the Difference", author: "Chris Voss", type: "negotiation", color: T.textSecondary },
   { title: "The Tipping Point", author: "Malcolm Gladwell", type: "systems", color: T.textSecondary },
   { title: "Greenlights", author: "Matthew McConaughey", type: "memoir", color: T.textSecondary },

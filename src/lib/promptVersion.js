@@ -10,7 +10,8 @@
 //
 // BUMP the number for an artifact type whenever its generation prompt changes.
 export const PROMPT_VERSION = {
-  studyGuide: 9, // Batch Z-3 / L1: typed TOC — guide walks chapters only, grouped by Part; chapter dives only for chapters. (8: Batch Z / Order D: LENS + SUBJECT_FIDELITY replace CB_IDENTITY; examples from the book's own world; reader context only via Layer 3 (disabled))
+  studyGuide: 10, // Batch Z-3 close-out: bookshelf (READER_LIBRARY in SYSTEM_LEARNING) names Grover's Winning, not Welch's.
+  // (v9 was Batch Z-3 / L1: typed TOC — guide walks chapters only, grouped by Part; chapter dives only for chapters. (8: Batch Z / Order D: LENS + SUBJECT_FIDELITY replace CB_IDENTITY; examples from the book's own world; reader context only via Layer 3 (disabled))
   // (v7 was: shared VOICE fragment — meaning-level framing + sports analogies, no fake-precision telemetry)
   // (v6 was: source grounding / user copy + TOC retrieval / chapter-anchored generation + chapter dives / verified tier from a physical copy)
   // (v5 was: three-state grounding / never assert non-existence + frameworks produced even when contents unavailable)
@@ -18,7 +19,7 @@ export const PROMPT_VERSION = {
   // (v3 was PR B: depth-bound rigor + networked read-next + analytical diagram)
   // (v2 was #29: grounding + tier chips + "Where This Breaks Down" + no telemetry leak)
   deepDive: 2, // Batch Z / Order D: system prompt is LENS + SUBJECT_FIDELITY (no reader goals)
-  ladder: 2, // Batch Z / Order D: ladder prompt no longer bends modules toward passive income / BD
+  ladder: 3, // Batch Z-3 close-out: SYSTEM_LEARNING bookshelf now names Grover's Winning (v2: Batch Z / Order D: ladder prompt no longer bends modules toward passive income / BD)
   signals: 3, // Batch Z / Order D: VOICE composes from LENS; system prompt has no reader goals
   // (v2 was: + shared VOICE fragment)
 };
