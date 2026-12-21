@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from 'react';
 import { callClaude } from '../../utils.js';
 import {
   buildPretestPrompt, parsePretest, proposeDepth, assess, retrievalRecord,
-  groundSubject, recordAttempt, GRADE_SCORE,
+  groundSubject, groundingFrom, recordAttempt, GRADE_SCORE,
 } from '../../lib/protocol.js';
 import { DEPTHS, DEPTH_LABELS } from '../../lib/rigor.js';
 import TierChip from './TierChip.jsx';
@@ -33,12 +33,15 @@ export function ProtocolGate({
   const [proposal, setProposal] = useState(null);
   const [depth, setDepth] = useState(fallback);
   const groundingRef = useRef(null);
+  const [grounded, setGrounded] = useState(null); // the parallel grounding, once it resolves
 
   useEffect(() => {
     let live = true;
     setStage('pretest'); setQs(null); setAnswers({}); setPretest(null); setProposal(null);
     // Phase 2/3 start NOW, in parallel with the pretest (cached per subject).
+    setGrounded(null);
     groundingRef.current = ground ? groundSubject({ subject, depth: 'deep', kind, callAI: callClaude }).catch(() => null) : Promise.resolve(null);
+    if (ground) groundingRef.current.then((g) => { if (live) setGrounded(g || { kind: 'none', status: 'failed', detail: 'web retrieval unavailable' }); });
     callClaude({ system: 'You write short calibration pretests. JSON only.', messages: [{ role: 'user', content: buildPretestPrompt(subject) }], job: 'fast', maxTokens: 700 })
       .then((raw) => { if (live) setQs(parsePretest(raw)); })
       .catch(() => { if (live) setQs([]); });
@@ -51,7 +54,10 @@ export function ProtocolGate({
     setPretest(graded); setProposal(p); setDepth(p.depth); setStage('assess');
   };
 
-  const inventory = stage === 'assess' ? assess({ subject, grounding: groundingHint }) : null;
+  // Never state a grounding result before it exists: while the parallel pass is
+  // still running the line says so; once it resolves it shows what came back.
+  const gNow = groundingHint || (ground ? (grounded ? groundingFrom(grounded) : { kind: 'pending' }) : null);
+  const inventory = stage === 'assess' ? assess({ subject, grounding: gNow }) : null;
 
   return (
     <div className="pt-gate" role="group" aria-label={`Before generating: ${subject}`}>

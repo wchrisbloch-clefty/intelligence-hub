@@ -144,8 +144,10 @@ export function assess({ subject, grounding = null, depth = null } = {}) {
   const g = grounding || { kind: 'none' };
   const GLABEL = { catalog: 'Catalog record', publisher: 'Publisher description', web: 'Web retrieval', user: 'Your own copy', none: 'No grounding retrieved' };
   lines.push({
-    k: 'grounding', tone: g.kind === 'none' ? 'thin' : g.tier || 'reported',
-    text: g.kind === 'none'
+    k: 'grounding', tone: g.kind === 'none' || g.kind === 'pending' ? 'thin' : g.tier || 'reported',
+    text: g.kind === 'pending'
+      ? 'Retrieving sources now (running alongside your pretest) — the result is recorded on the artifact.'
+      : g.kind === 'none'
       ? (g.detail || 'No catalog record or web source found — generating from general knowledge, tiered [inferred].')
       : `${GLABEL[g.kind] || g.label || 'Grounding'}${g.label && GLABEL[g.kind] ? ` — ${g.label}` : ''}${g.detail ? ` · ${g.detail}` : ''}`,
   });
@@ -168,7 +170,7 @@ export function assess({ subject, grounding = null, depth = null } = {}) {
   if (decaying.length) lines.push({ k: 'decay', tone: 'warn', text: `Decaying nearby (no practice in 3+ weeks): ${decaying.join(', ')}.` });
   if (depth) lines.push({ k: 'depth', tone: 'ok', text: `Depth: ${depth}.` });
 
-  const thin = g.kind === 'none' && !concept && !neighbours.length && !record.attempts.length;
+  const thin = (g.kind === 'none' || g.kind === 'pending') && !concept && !neighbours.length && !record.attempts.length;
   return { subject: s, at: Date.now(), lines, thin, grounding: g, record, decaying, neighbours: neighbours.map((c) => c.topic) };
 }
 
