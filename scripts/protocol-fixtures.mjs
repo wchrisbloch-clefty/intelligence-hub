@@ -158,6 +158,21 @@ await U.callClaude({ system: 's', messages: [{ role: 'user', content: 'q' }], se
 check('server-tool error (HTTP 200, error object) is reported, zero results', ev?.results.length === 0 && ev.errors[0] === 'max_uses_exceeded');
 globalThis.fetch = realFetch;
 
+// ── Step 0: no [verified] chip renders without proof of primary text ────────
+const { createElement: h } = await import('react');
+const { renderToStaticMarkup } = await import('react-dom/server');
+const MD = (await load('/src/modules/shared/MD.jsx')).default;
+const AS = (await load('/src/modules/shared/ArtifactSections.jsx')).default;
+const forged = 'Claim one [verified]. Claim two [reported: Voss]. Claim three [inferred].';
+const html0 = renderToStaticMarkup(h(MD, { text: forged }));
+check('MD default-denies: a model-emitted [verified] renders as reported', !/data-tier="verified"/.test(html0) && /data-tier="reported"/.test(html0));
+const html1 = renderToStaticMarkup(h(MD, { text: forged, maxTier: 'verified' }));
+check('MD shows [verified] only when the caller passes proof (maxTier=verified)', /data-tier="verified"/.test(html1));
+const html2 = renderToStaticMarkup(h(MD, { text: forged, maxTier: 'inferred' }));
+check('MD caps everything at inferred when grounding earned nothing', !/data-tier="(verified|reported)"/.test(html2));
+const html3 = renderToStaticMarkup(h(AS, { text: `## A\n${forged}\n## B\nMore [verified].`, isMobile: false }));
+check('ArtifactSections (long artifacts) default-denies too', !/data-tier="verified"/.test(html3));
+
 // ── AA2: speakable ───────────────────────────────────────────────────────────
 const sp = SP.speakableSections('Intro [reported: Chip War].\n## Thesis\n**Bold** claim [inferred].\n| A | B |\n|---|---|\n| 1 | 2 |\n```mermaid\nflowchart TD\nA-->B\n```\n## Next\n- item [verified]');
 check('tier markers never reach speech', !sp.some((s) => /\[|reported|inferred|verified/.test(s.text)));

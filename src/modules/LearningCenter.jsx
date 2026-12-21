@@ -18,7 +18,7 @@ import Icon from './shared/Icon.jsx';
 import ProviderTag from './shared/ProviderTag.jsx';
 import DiagramBlock from './shared/DiagramBlock.jsx';
 import QuizMode from './shared/QuizMode.jsx';
-import { TIER_INSTRUCTION, DEPTHS } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, DEPTHS, capTierMarkers } from '../lib/rigor.js';
 import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, structurePrompt, retrievalInstruction, splitRetrieval, recordAttempt, quizResultsToGrades } from '../lib/protocol.js';
 import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
 import { SectionSkeleton, SectionError, SectionEmpty } from './shared/SectionState.jsx';
@@ -141,7 +141,8 @@ export default function LearningCenter() {
       const useWeb = searchEnabled || (entryMode === 'reading' && depthNeedsWeb(depthLevel));
       let provider = '';
       const reply = await callClaude({ system: sfx ? `${system}\n\n${sfx}` : system, messages: apiMessages, searchEnabled: useWeb, job: useWeb ? 'web' : 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
-      setMessages(prev => [...prev, { role: 'assistant', content: reply, provider }]);
+      // Step 0 — level cap on the stored reply (no primary text is ever retrieved here).
+      setMessages(prev => [...prev, { role: 'assistant', content: capTierMarkers(reply, 'reported'), provider }]);
     } catch (e) {
       lastFailRef.current = { kind: 'send', history: newHistory };
       setSessionErr(e?.authExpired ? 'Auth expired — re-enter your code to continue.' : (e?.message || 'AI request failed.'));
@@ -201,7 +202,7 @@ export default function LearningCenter() {
       let provider = '';
       const sfx = protoSuffix(p);
       const reply = await callClaude({ system: sfx ? `${system}\n\n${sfx}` : system, messages: [{ role: 'user', content: opener }], job: 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
-      setMessages([{ role: 'assistant', content: reply, provider }]);
+      setMessages([{ role: 'assistant', content: capTierMarkers(reply, 'reported'), provider }]);
     } catch (e) {
       lastFailRef.current = { kind: 'open', args: [eMode, sMode, ctx, cType, goal, depth, progress, p] };
       setSessionErr(e?.message || 'The AI providers were unavailable.');

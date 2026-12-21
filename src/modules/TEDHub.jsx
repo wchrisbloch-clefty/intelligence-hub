@@ -5,7 +5,7 @@ import { SYSTEM_BASE } from '../constants.js';
 import { isPostCutoff } from '../lib/bookVerify.js';
 import { retrievalInstruction, splitRetrieval, retrievalRecord } from '../lib/protocol.js';
 import { AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
-import { TIER_INSTRUCTION } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, capTierMarkers } from '../lib/rigor.js';
 import { USER_GROUNDING_TYPES, groundingTypeMeta } from '../lib/sourceGrounding.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
 import MD from './shared/MD.jsx';
@@ -193,7 +193,8 @@ ${TIER_INSTRUCTION}
 ${retrievalInstruction(3)}`;
       const reply = await callClaude({ system: SYSTEM_BASE, messages: [{ role: 'user', content: prompt }], maxTokens: 1000 });
       const split = splitRetrieval(reply);
-      setAnalysis(split.body); setItems(split.items);
+      // Step 0 — level cap: [verified] only if the user pasted the talk's own transcript.
+      setAnalysis(capTierMarkers(split.body, gm?.tier === 'verified' ? 'verified' : 'reported')); setItems(split.items);
       setAssessment(buildAssessment({ subject: tedSubject, gate: null, grounding: gm ? { kind: 'user', label: gm.label, tier: gm.tier } : webThesis ? { kind: 'web', detail: 'talk argument retrieved from web sources', tier: 'reported' } : { kind: 'none', detail: `Anchored on title/speaker/year only${isPostCutoff(String(talk.year)) ? '; the web pass found nothing' : ''} — the brief is model knowledge, tiered [inferred].` } }));
     } catch (e) {
       setErr(e?.message || 'The AI providers were unavailable.');
@@ -253,7 +254,7 @@ ${retrievalInstruction(3)}`;
               </div>
               {assessment && <AssessBlock assessment={assessment} />}
               {analysis && <div className="ted-state"><TestStateChip hasItems={items.length > 0} attempt={attempt} /></div>}
-              <MD text={analysis} color="var(--accent-text)" />
+              <MD text={analysis} color="var(--accent-text)" maxTier={userSrc?.text && groundingTypeMeta(userSrc.type).tier === 'verified' ? 'verified' : 'reported'} />
               {items.length > 0 && (
                 <RetrievalCheck items={items} subject={tedSubject} surface="ted" artifactId={`ted:${talk.title}`} source={talk.title}
                   attempt={attempt} onAttempt={setAttempt} />

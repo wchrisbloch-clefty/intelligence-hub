@@ -18,6 +18,7 @@ import MentalModelChip from './shared/MentalModelChip.jsx';
 import Icon from './shared/Icon.jsx';
 import ReadAloud from './shared/ReadAloud.jsx';
 import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
+import { capTierMarkers } from '../lib/rigor.js';
 import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, retrievalInstruction, splitRetrieval, streamBody, structurePrompt } from '../lib/protocol.js';
 import './deep-dive.css';
 
@@ -84,8 +85,13 @@ export default function DeepDive() {
         onToken: (t) => setStream(s => s + t),
         onProvider: (p) => { provider = p; },
       });
-      const { body, items } = splitRetrieval(text);
-      const section = { id: uid(), title, kind, content: body, sources: extractSources(body), provider, retrieval: { items, attempt: null }, createdAt: Date.now() };
+      const split = splitRetrieval(text);
+      // Step 0 — level cap on the STORED text: no primary text was retrieved, so
+      // the ceiling is [reported] unless the user supplied their own copy.
+      const ceiling = gm?.tier === 'verified' ? 'verified' : 'reported';
+      const body = capTierMarkers(split.body, ceiling);
+      const items = split.items;
+      const section = { id: uid(), title, kind, content: body, ceiling, sources: extractSources(body), provider, retrieval: { items, attempt: null }, createdAt: Date.now() };
       // Stamp the prompt version so a dive built by an older prompt flags stale.
       const updated = addSection({ ...targetDive, ...stampVersion('deepDive') }, section);
       setDive(updated); refresh();
@@ -256,7 +262,7 @@ export default function DeepDive() {
             </div>
           </div>
           <ReadAloud text={s.content} id={`dive:${dive.id}:${s.id}`} title={`${dive.topic} — ${s.title}`} />
-          <MD text={s.content} color="var(--accent-text)" />
+          <MD text={s.content} color="var(--accent-text)" maxTier={s.ceiling || 'reported'} />
           {s.retrieval?.items?.length > 0 && (
             <RetrievalCheck items={s.retrieval.items} subject={dive.topic} surface="deepdive" artifactId={`dive:${dive.id}:${s.id}`}
               source={dive.topic} attempt={s.retrieval.attempt} onGraph={setGraph} onAttempt={(a) => saveAttempt(s.id, a)} />

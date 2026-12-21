@@ -27,10 +27,10 @@ function parse(text) {
   return { pre: pre.join('\n'), secs: secs.map((s) => ({ ...s, body: s.lines.join('\n') })) };
 }
 
-export default function ArtifactSections({ text, color, isMobile = false, isDesktop = false }) {
+export default function ArtifactSections({ text, color, isMobile = false, isDesktop = false, maxTier = 'reported' }) {
   const { pre, secs } = parse(text);
   const [collapsed, setCollapsed] = useState({});
-  if (secs.length < 2) return <MD text={text} color={color} />;
+  if (secs.length < 2) return <MD text={text} color={color} maxTier={maxTier} />;
 
   // Section-title colour from the caller; the accent as text reads as --accent-text.
   const titleVars = color ? { '--c': color === 'var(--accent)' ? 'var(--accent-text)' : color } : undefined;
@@ -61,7 +61,7 @@ export default function ArtifactSections({ text, color, isMobile = false, isDesk
 
   const body = (
     <div className="as-body">
-      {pre.trim() && <MD text={pre} color={color} />}
+      {pre.trim() && <MD text={pre} color={color} maxTier={maxTier} />}
       {secs.map((s) => {
         const isCol = isMobile && collapsed[s.id];
         return (
@@ -73,10 +73,10 @@ export default function ArtifactSections({ text, color, isMobile = false, isDesk
                   <span className="as-toggle-title">{s.title}</span>
                   <Icon name={isCol ? 'ChevronDown' : 'ChevronUp'} size={16} className="as-toggle-icon" />
                 </button>
-                {!isCol && <MD text={s.body.replace(/^##\s+.+$/m, '').trim()} color={color} />}
+                {!isCol && <MD text={s.body.replace(/^##\s+.+$/m, '').trim()} color={color} maxTier={maxTier} />}
               </>
             ) : (
-              <MD text={s.body} color={color} />
+              <MD text={s.body} color={color} maxTier={maxTier} />
             )}
           </section>
         );
