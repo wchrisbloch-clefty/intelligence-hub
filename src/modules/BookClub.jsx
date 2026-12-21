@@ -995,7 +995,10 @@ export default function BookClub() {
       setReadNext(recs);
       // Persist the guide so it survives a refresh (regenerable, never lost).
       // Awaited/revert: a failed on-device write surfaces an error, doesn't vanish.
-      await persistGuide({ bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth: useDepth, provider, body, cards: 0, assessment, retrieval: { items, attempt: null }, readNext: recs, verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis), createdAt: Date.now(), ...stampVersion('studyGuide') });
+      // `ceiling` = the tier the grounding actually earned (generation already capped
+      // the body to it); the render passes it to MD so only a reader-copy guide can
+      // show a [verified] chip.
+      await persistGuide({ bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth: useDepth, provider, body, ceiling: grounding.tier, cards: 0, assessment, retrieval: { items, attempt: null }, readNext: recs, verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis), createdAt: Date.now(), ...stampVersion('studyGuide') });
       // Exposure only — no confidence. Confidence comes from the retrieval attempt.
       logConcept({ topic: selectedBook.title, source: selectedBook.title, module: 'books', refs: selectedBook.author ? [selectedBook.author] : [] });
       // Each framework the guide names becomes its own concept, sharing the book
@@ -1491,7 +1494,7 @@ export default function BookClub() {
                                         {dive.provider && <div className="bc-ch-provider"><ProviderTag provider={dive.provider} /> <TestStateChip hasItems={!!dive.retrieval?.items?.length} attempt={dive.retrieval?.attempt} /></div>}
                                         {dive.assessment && <AssessBlock assessment={dive.assessment} />}
                                         <ReadAloud text={dive.body} id={`chdive:${bid}:${key}`} title={e.title} />
-                                        <MD text={dive.body} color="var(--accent-text)" />
+                                        <MD text={dive.body} color="var(--accent-text)" maxTier={dive.structureTier || 'reported'} />
                                         {dive.retrieval?.items?.length > 0 && (
                                           <RetrievalCheck items={dive.retrieval.items} subject={`${selectedBook.title} — ${e.title}`} surface="books"
                                             artifactId={`chdive:${bid}:${key}`} source={selectedBook.title} attempt={dive.retrieval.attempt}
@@ -1644,7 +1647,7 @@ export default function BookClub() {
                     {isGuide && !loading && savedGuide?.assessment && <AssessBlock assessment={savedGuide.assessment} />}
                     {!loading && <ReadAloud text={result} id={`guide:${selectedBook.id}:${isGuide ? (savedGuide?.createdAt || 'live') : mode}`} title={selectedBook.title} />}
                     {isGuide
-                      ? <ArtifactSections text={result} color="var(--accent-text)" isMobile={isMobile} isDesktop={isDesktop} />
+                      ? <ArtifactSections text={result} color="var(--accent-text)" isMobile={isMobile} isDesktop={isDesktop} maxTier={savedGuide?.ceiling || 'reported'} />
                       : <MD text={result} color="var(--accent-text)" />}
                     {/* Phase 6 — the guide is unfinished until its retrieval items are attempted. */}
                     {isGuide && !loading && savedGuide?.retrieval?.items?.length > 0 && (

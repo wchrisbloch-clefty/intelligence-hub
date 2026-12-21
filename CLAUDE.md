@@ -264,7 +264,8 @@ deployed on Vercel. Single user (CB).
   project/thesis — a reasonless signal is dropped in `parseSignals`), each with a
   routed **next action** (deepdive / book / project / ladder → `applyRoute`; `book`
   pre-fills BookClub's add form), tiered via `TIER_INSTRUCTION` and generated with
-  **`job:'web'`** for market claims — `parseSignals` **clamps verified→reported**
+  **`searchEnabled`** (real web_search) for market claims — `parseSignals` **clamps
+  verified→reported**, and with no search results every signal drops to `inferred`
   (this surface never retrieves primary text). Signals are **cached + versioned**
   (`aether_signals_v1`, `stampVersion('signals')`) — a weekly-briefing Generate/
   Refresh, not a per-load slot machine — and every card carries a **pursue /
@@ -519,8 +520,9 @@ nobody; now they feed a shared graph and a shared card deck.
   stored on the book record** and the **publisher description is injected into
   every generation prompt as grounding** (the single change that prevents drift).
   If `publishedDate` is after `MODEL_KNOWLEDGE_CUTOFF`, the book is `postCutoff`
-  and generation first runs a **`job:'web'` pass** (Perplexity/Grok) for the real
-  thesis + structure. Failed verification still generates but banners **unverified**.
+  and generation first runs a **web-search pass** (`searchEnabled` → Claude's
+  `web_search`; it never ran on Perplexity/Grok — neither is in any chain) for the
+  real thesis + structure, accepted only if search returned results. Failed verification still generates but banners **unverified**.
   Every framework is tier-tagged `[verified]` / `[reported: <book>]` / `[inferred]`
   (rendered as `--tier-*` chips by `shared/MD.jsx`) — the guide is the one surface
   that used to present model output as authoritative.
@@ -681,9 +683,19 @@ nobody; now they feed a shared graph and a shared card deck.
   render as `--tier-*` chips (via `MD.jsx` inline, or `<TierChip>` on non-MD
   surfaces). **Enforcement, not just instruction:** `capTierMarkers(text, maxTier,
   {reportedSource})` rewrites any marker that exceeds the ceiling a surface's
-  grounding actually earned — a surface that never retrieves primary text (every
-  one of ours) can never render a `[verified]` badge no matter what the model
-  emits.
+  grounding actually earned. **Correction (Batch AA Step 0):** this paragraph used
+  to claim that no surface could ever render a false `[verified]` badge. That was
+  false for five full-rigor surfaces from the day the tier system shipped —
+  `capTierMarkers` ran only in BookClub (guide + chapter dives) and
+  MentalModelChip, so DeepDive, LearningCenter, ResearchHub, TEDHub and PodcastHub
+  rendered whatever tier the model emitted (signals were capped by
+  `parseSignals`). Now the cap is **default-deny at render**: `MD` (and
+  `ArtifactSections`) take `maxTier`, default `'reported'`, so no markdown in the
+  app can show a `[verified]` chip unless the caller passes proof of primary text
+  (BookClub with the reader's own copy passes its stored `ceiling` /
+  `structureTier`); each surface also caps the text it STORES. Even so this is a
+  LEVEL cap only — see "the tier system verifies claim SHAPE, not claim TRUTH"
+  in the Batch AA section.
   **Scope tiers — do NOT apply everywhere:**
   *Full rigor* — BookClub, DeepDive, LearningCenter, FieldManual, ResearchHub,
   TEDHub, PodcastHub (verifiable claims about external material).

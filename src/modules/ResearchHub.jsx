@@ -7,7 +7,7 @@ import { logConcept } from '../lib/graph.js';
 import { readLocal, writeThrough, hydrate } from '../lib/storage.js';
 import { getFeed, relTime } from '../lib/adapters.js';
 import { matchItems } from '../lib/topics.js';
-import { TIER_INSTRUCTION, DEPTHS } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, DEPTHS, capTierMarkers } from '../lib/rigor.js';
 import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, structurePrompt, retrievalInstruction, splitRetrieval } from '../lib/protocol.js';
 import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
 import { SectionSkeleton, SectionError } from './shared/SectionState.jsx';
@@ -73,7 +73,7 @@ function ResearchBoard() {
         messages: [{ role: 'user', content: prompt }],
         maxTokens: 700,
       });
-      setCardAnalysis(prev => ({ ...prev, [card.id]: reply }));
+      setCardAnalysis(prev => ({ ...prev, [card.id]: capTierMarkers(reply, 'reported') }));
     } catch (e) {
       setCardErr(prev => ({ ...prev, [card.id]: e?.message || 'Analysis failed.' }));
     }
@@ -105,7 +105,7 @@ function ResearchBoard() {
         messages: [{ role: 'user', content: `Synthesize my research board into a comprehensive intelligence brief:\n\n${grouped}` }],
         maxTokens: 1000,
       });
-      setSynthesis(r);
+      setSynthesis(capTierMarkers(r, 'reported'));
     } catch (e) { setSynErr(e?.message || 'The AI providers were unavailable.'); }
     setSynLoading(false);
   };
@@ -324,7 +324,7 @@ export default function ResearchHub() {
         dynamic: "\n\nMODE: TRUTH & RESEARCH HUB\nYour job: cut through narrative, surface signal, flag bias, give CB the contrarian insight most people miss. Prioritize analytical depth and objectivity over forced connections. End every response with: (1) Truth Score (1-10, how confident you are in this), (2) Bias Flags (sources or narratives to be skeptical of), (3) Decisive Bet (what CB should do with this information). Be rigorous." + `\n\n${proto}`,
       };
       const reply = await callClaude({ system, messages: newMsgs.map(m => ({ role: m.role, content: m.content })), searchEnabled, onToken: (t) => setStream(s => s + t) });
-      const assistantMsg = { role: 'assistant', content: reply };
+      const assistantMsg = { role: 'assistant', content: capTierMarkers(reply, 'reported') }; // Step 0 level cap
       const finalMsgs = [...newMsgs, assistantMsg];
       setMessages(finalMsgs);
       const updatedThreads = threads.map(t => t.id === threadId ? { ...t, messages: finalMsgs } : t);

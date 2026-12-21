@@ -1,4 +1,5 @@
 import { T } from '../../theme';
+import { capTierMarkers } from '../../lib/rigor.js';
 import './md.css';
 
 // Lightweight, dependency-free markdown → styled DOM. Handles headers (with
@@ -29,10 +30,17 @@ const isTableRow = (l) => /^\s*\|.*\|\s*$/.test(l);
 const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(l);
 const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 
-export default function MD({ text, color = 'var(--accent-text)' }) {
+// maxTier — the highest tier chip this render may show. DEFAULT-DENY: every
+// markdown render in the app passes through here, so the cap lives here. A
+// `[verified]` chip renders only where the caller passes maxTier="verified"
+// because the artifact's grounding actually included primary text (BookClub with
+// the reader's own copy — already capped at generation). Before Batch AA Step 0
+// only 3 call sites capped, and a [verified] badge could render on DeepDive,
+// LearningCenter, ResearchHub, TED and Podcast.
+export default function MD({ text, color = 'var(--accent-text)', maxTier = 'reported' }) {
   // The accent as text must read as --accent-text (the fill navy fails in dark).
   const c = color === T.accent || color === 'var(--accent)' ? 'var(--accent-text)' : color;
-  const lines = String(text || '').split('\n');
+  const lines = capTierMarkers(String(text || ''), maxTier).split('\n');
   const out = [];
   let i = 0;
   let key = 0;

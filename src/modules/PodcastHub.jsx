@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useApp } from '../App.jsx';
 import { callClaude, fetchPodcastRSS, fmtDuration, fmtPodDate, saveNotes, uid } from '../utils.js';
 import { SYSTEM_BASE } from '../constants.js';
-import { TIER_INSTRUCTION } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, capTierMarkers } from '../lib/rigor.js';
 import { USER_GROUNDING_TYPES, groundingTypeMeta } from '../lib/sourceGrounding.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
 import MD from './shared/MD.jsx';
@@ -66,7 +66,7 @@ function PodCard({ ep, idx, onSaveToVault }) {
         messages: [{ role: 'user', content: `${prompts[mode]}${userBlock}\n\n${TIER_INSTRUCTION}` }],
         maxTokens: mode === 'transcript' ? 1200 : 700,
       });
-      setAiCache(c => ({ ...c, [mode]: result }));
+      setAiCache(c => ({ ...c, [mode]: capTierMarkers(result, 'reported') })); // Step 0 level cap
     } catch (e) {
       setAiErr(m => ({ ...m, [mode]: e?.message || 'The AI providers were unavailable.' }));
     }
@@ -233,7 +233,7 @@ export default function PodcastHub() {
         messages: [{ role: 'user', content: `${prompts[mode]}\n\n${TIER_INSTRUCTION}` }],
         maxTokens: mode === 'deepdive' ? 1400 : 700,
       });
-      setPasteResult(result);
+      setPasteResult(capTierMarkers(result, 'reported')); // Step 0 level cap
     } catch (e) {
       setPasteErr(e?.message || 'The AI providers were unavailable.');
     }
