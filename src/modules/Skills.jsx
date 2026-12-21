@@ -10,6 +10,7 @@ import NavIcon from './shared/NavIcon.jsx';
 import AskChip from './shared/AskChip.jsx';
 import Icon from './shared/Icon.jsx';
 import ConnectedKnowledge from './shared/ConnectedKnowledge.jsx';
+import DueNow from './shared/DueNow.jsx';
 import './skills.css';
 
 // Skills — a tracked topic with a confidence *trajectory*, read live from the
@@ -18,7 +19,7 @@ import './skills.css';
 // surfaces what you're quietly losing. Layout is persisted with the awaited/
 // revert pattern (a failed on-device write reverts and shows inline).
 
-const moduleLabel = (m) => MODE_META[m]?.label || m;
+const moduleLabel = (m) => (m === 'retrieval' ? 'Retrieval practice' : MODE_META[m]?.label || m);
 
 // The level colour arrives on the card as --lvl; the SVG strokes in currentColor.
 function Sparkline({ series }) {
@@ -103,6 +104,13 @@ function SkillCard({ skill, concepts, onRename, onArchive, onRemove, onSetConcep
           )}
         </div>
       )}
+
+      {/* Batch AA: retrieval vs exposure — confidence moves from attempts. */}
+      <div className="sk-retrieval" data-none={skill.retrieval?.attempts ? undefined : ''}>
+        {skill.retrieval?.attempts
+          ? <>Retrieval: last {skill.retrieval.last.confidence * 10}% · {skill.retrieval.attempts} attempt{skill.retrieval.attempts === 1 ? '' : 's'}</>
+          : <>No retrieval attempts yet — confidence moves when you test yourself, not when you read.</>}
+      </div>
 
       {/* What moved it — drillable into the concept footprint */}
       {moved && (
@@ -200,6 +208,9 @@ export default function Skills() {
       <div className="sk-lede">Confidence trajectories, read from everything you study — with a decay warning for what you're quietly losing.</div>
 
       {err && <div className="sk-err" role="alert">⚠ {err}</div>}
+
+      {/* Phase 7 — what's due, in the container that owns practice. */}
+      <section className="sk-due" aria-label="Due for review"><DueNow compact /></section>
 
       <div className="sk-bar">
         {chips.map((c) => (

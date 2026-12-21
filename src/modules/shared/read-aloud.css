@@ -1,0 +1,28 @@
+/* ReadAloud (ra-) — Batch AA2. Tokens only; --accent is a FILL. 44px targets. */
+.ra {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  padding: 8px 10px; margin: 10px 0 14px; min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-muted);
+}
+.ra-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ra-btn {
+  min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface);
+  color: var(--text-secondary); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
+  transition: border-color var(--dur-color) ease, color var(--dur-color) ease;
+}
+.ra-btn:hover:not(:disabled) { border-color: var(--accent-border); color: var(--accent-text); }
+.ra-btn:disabled { opacity: .45; cursor: default; }
+.ra-main { background: var(--accent); border-color: var(--accent); color: var(--accent-foreground); padding: 0 14px; }
+.ra-main:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-foreground); }
+.ra-now { display: flex; align-items: baseline; gap: 8px; flex: 1 1 180px; min-width: 0; }
+.ra-kicker { font-size: 10px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-tertiary); flex-shrink: 0; }
+.ra-sec { font-size: var(--fs-sm); color: var(--text); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ra-count { font-size: var(--fs-sm); color: var(--text-subtle); flex-shrink: 0; }
+.ra[data-state="playing"] .ra-kicker { color: var(--accent-text); }
+.ra-voice { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 220px; }
+.ra-voice-label { font-size: var(--fs-sm); color: var(--text-subtle); flex-shrink: 0; }
+.ra-select {
+  min-height: 44px; min-width: 0; width: 100%; padding: 0 8px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: var(--fs-sm);
+}

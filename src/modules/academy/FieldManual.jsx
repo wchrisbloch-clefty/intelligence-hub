@@ -4,7 +4,9 @@ import { callClaude, logSession, uid } from '../../utils.js';
 import { SYSTEM_LEARNING } from '../../constants.js';
 import { LADDERS, getLadder } from '../../data/ladders/index.js';
 import { readLocal, writeThrough } from '../../lib/storage.js';
-import { createCard } from '../../lib/reviews.js';
+import { recordAttempt, retrievalRecord } from '../../lib/protocol.js';
+import { RetrievalCheck, TestStateChip } from '../shared/Protocol.jsx';
+import ReadAloud from '../shared/ReadAloud.jsx';
 import { logConcept } from '../../lib/graph.js';
 import { TIER_INSTRUCTION } from '../../lib/rigor.js';
 import MD from '../shared/MD.jsx';
@@ -219,10 +221,32 @@ function LadderView({ ladder, state, onOpen, onField, onLedger, onReset, onBack 
 }
 
 // ── Screen 3 · Level ─────────────────────────────────────────────────────────
+// A level's blocks as markdown, so ReadAloud can follow its `## ` structure.
+const stripHtml = (h) => String(h || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').trim();
+export function levelMarkdown(level) {
+  const out = [`${level.title}. ${level.sub || ''}`];
+  for (const b of level.blocks || []) {
+    if (b.k === 'h') out.push(`## ${b.t}`);
+    else if (b.k === 'p') out.push(stripHtml(b.html));
+    else if (b.k === 'ul') out.push((b.items || []).map((i) => `- ${stripHtml(i)}`).join('\n'));
+    else if (b.k === 'call') out.push(`${b.title ? `${b.title}. ` : ''}${stripHtml(b.html)}`);
+    else if (b.k === 'table') out.push([`| ${(b.head || []).map(stripHtml).join(' | ')} |`, `|${(b.head || []).map(() => '---').join('|')}|`, ...(b.rows || []).map((r) => `| ${r.map(stripHtml).join(' | ')} |`)].join('\n'));
+    else if (b.k === 'pair') out.push((b.pairs || []).map(([t, m]) => `- ${stripHtml(t)}: ${stripHtml(m)}`).join('\n'));
+    else if (b.k === 'flow') out.push((b.stages || []).map((st) => `- ${st.n ? `${st.n}. ` : ''}${st.nm || ''}${st.v ? ` — ${st.v}` : ''}${st.d ? `. ${st.d}` : ''}`).join('\n'));
+    else if (b.k === 'bc') out.push(`${b.title || ''}${b.sub ? `. ${b.sub}` : ''}`);
+  }
+  return out.filter(Boolean).join('\n\n');
+}
+
 function LevelView({ ladder, level, state, graph, setGraph, onResult, onBack, onLedger }) {
   const openConfirms = levelOpenConfirms(ladder, level, state);
   const [drill, setDrill] = useState(false);
-  const [sent, setSent] = useState(false);
+  // Phase 6: the level's recall cards are attempted inline (not flipped, not
+  // "sent to Vault" untested). The last attempt is read back from the record.
+  const subject = level.concept || ladder.title;
+  const artifactId = `academy:${ladder.id}:${level.id}`;
+  const [attempt, setAttempt] = useState(() => retrievalRecord(subject).attempts.find((a) => a.artifactId === artifactId) || null);
+  const md = useMemo(() => levelMarkdown(level), [level]);
 
   // Feed the graph per CONCEPT (source = this pack) so each tool becomes its own
   // trajectory in Skills — even on a read without a quiz. Guarded on level.concept
@@ -236,20 +260,14 @@ function LevelView({ ladder, level, state, graph, setGraph, onResult, onBack, on
     })();
   }, [level.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const sendToVault = () => {
-    // Route through the shared card pipeline so cards dedupe by front and carry
-    // provenance (module + topic) back to this pack.
-    (level.cards || []).forEach(([front, back]) =>
-      createCard({ front, back, source: ladder.title, module: 'academy', topic: ladder.title }));
-    setSent(true);
-  };
 
   return (
     <div className="fm-page" data-w="level">
       <BackRow onBack={onBack} label={ladder.title} />
       <H1>{level.title}</H1>
       <div className="fm-sub" data-gap="level">{level.sub}</div>
-      <div className="fm-meta" data-gap="level">~{level.minutes} min</div>
+      <div className="fm-meta" data-gap="level">~{level.minutes} min <TestStateChip hasItems={!!level.cards?.length} attempt={attempt} /></div>
+      <ReadAloud text={md} id={artifactId} title={level.title} />
 
       {openConfirms.length > 0 && (
         <div className="fm-band">
@@ -272,15 +290,14 @@ function LevelView({ ladder, level, state, graph, setGraph, onResult, onBack, on
         />
       )}
 
-      {/* Recall cards */}
+      {/* Recall — attempted inline (phase 6); results schedule the deck. */}
       {level.cards?.length > 0 && (
         <>
-          <SectionLabel>Recall — tap to flip</SectionLabel>
-          <div className="fm-recall">
-            {level.cards.map((c, i) => <RecallCard key={i} card={c} />)}
-          </div>
+          <SectionLabel>Recall — answer from memory</SectionLabel>
+          <RetrievalCheck items={level.cards.map(([front, back, tier]) => ({ q: stripHtml(front), a: stripHtml(back), tier }))}
+            subject={subject} surface="academy" artifactId={artifactId} source={ladder.title}
+            attempt={attempt} onGraph={setGraph} onAttempt={setAttempt} />
           <div className="fm-actions" data-gap="lg">
-            <Action onClick={sendToVault} disabled={sent} primary>{sent ? '✓ Sent to Vault' : `Send ${level.cards.length} cards to Vault`}</Action>
             <Action onClick={() => setDrill(true)}><Icon name="Target" size={16} /> Drill me (Socratic)</Action>
           </div>
         </>
@@ -433,23 +450,6 @@ function BCRow({ tone, label, html }) {
   );
 }
 
-function RecallCard({ card }) {
-  const [front, back, tier] = card;
-  const [flip, setFlip] = useState(false);
-  return (
-    <button type="button" className="fm-rc tap" aria-pressed={flip} onClick={() => setFlip((f) => !f)}>
-      {!flip ? (
-        <div className="fm-rc-front">{front}</div>
-      ) : (
-        <>
-          <div className="fm-rc-back">{back}</div>
-          <div className="fm-rc-tier"><TierChip tier={tier} /></div>
-        </>
-      )}
-    </button>
-  );
-}
-
 // ── Quiz — optional, infinitely retryable, never gates navigation ────────────
 function Quiz({ ladder, level, graph, setGraph, onResult }) {
   const [answers, setAnswers] = useState({});
@@ -475,21 +475,16 @@ function Quiz({ ladder, level, graph, setGraph, onResult }) {
       // card — a miss is signal, so it should resurface.
       const { graph: g } = await logConcept({ topic: ladder.title, source: ladder.title, module: 'academy', confidence: score10 });
       if (g) setGraph(g);
-      // Per-concept confidence trajectory (source = pack, so it interlinks) —
-      // awaited after the ladder write so the read-modify-writes don't clobber.
-      if (level.concept) {
-        const { graph: g2 } = await logConcept({ topic: level.concept, source: ladder.title, module: 'academy', confidence: score10 });
-        if (g2) setGraph(g2);
-      }
-      level.quiz.forEach((q, i) => {
-        if (answers[i] !== q.a) {
-          createCard({
-            front: q.q.replace(/<[^>]+>/g, ''),
-            back: `${q.opts[q.a]}${q.e ? ' — ' + q.e : ''}`.replace(/<[^>]+>/g, ''),
-            source: ladder.title, module: 'academy', topic: level.concept || ladder.title,
-          });
-        }
-      });
+      // Phase 6 via the shared protocol: every question (right AND wrong) becomes
+      // a card scheduled by performance, joins the retrieval record, and moves the
+      // concept's confidence FROM the score — awaited after the ladder write.
+      const results = level.quiz.map((q, i) => ({
+        q: q.q.replace(/<[^>]+>/g, ''),
+        a: `${q.opts[q.a]}${q.e ? ' — ' + q.e : ''}`.replace(/<[^>]+>/g, ''),
+        grade: answers[i] === q.a ? 'got' : 'missed',
+      }));
+      const r = await recordAttempt({ subject: level.concept || ladder.title, surface: 'academy', artifactId: `academy-quiz:${ladder.id}:${level.id}`, results, source: ladder.title });
+      if (r.graph) setGraph(r.graph);
     } catch { /* graph write is best-effort */ }
     onResult(pct);
   };

@@ -11,7 +11,7 @@ import './connected-knowledge.css';
 // null and it opens on the graph rollup, drilling into any concept on tap.
 // Styles: connected-knowledge.css (ck-). Tokens only.
 
-const moduleLabel = (m) => MODE_META[m]?.label || m;
+const moduleLabel = (m) => (m === 'retrieval' ? 'Retrieval practice' : MODE_META[m]?.label || m);
 
 export default function ConnectedKnowledge({ topic = null, compact = false }) {
   const { setActiveModule, setChatPrefill, setChatOpen } = useApp();

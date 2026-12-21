@@ -17,6 +17,7 @@ import {
   Scale, Search, Settings2, Share2, Sparkles, Sprout, Stethoscope, StickyNote,
   Target, TrendingUp, TrendingDown, Trophy, Waves, X, Zap,
   AlertTriangle, Archive, ArchiveRestore, Minus, Pencil,
+  Pause, SkipForward, SkipBack, Volume2, Repeat, ListChecks,
 } from 'lucide-react';
 
 const REGISTRY = {
@@ -30,6 +31,7 @@ const REGISTRY = {
   Scale, Search, Settings2, Share2, Sparkles, Sprout, Stethoscope, StickyNote,
   Target, TrendingUp, TrendingDown, Trophy, Waves, X, Zap,
   AlertTriangle, Archive, ArchiveRestore, Minus, Pencil,
+  Pause, SkipForward, SkipBack, Volume2, Repeat, ListChecks,
 };
 
 const SIZES = { inline: 16, header: 20, nav: 24 };

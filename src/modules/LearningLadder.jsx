@@ -6,7 +6,9 @@ import { loadIndex, hydrateIndex, loadLadder, hydrateLadder, saveLadder, removeL
 import { isStale, versionLabel } from '../lib/promptVersion.js';
 import useChatThread from '../hooks/useChatThread.js';
 import { recordQuizResult } from '../lib/reviews.js';
-import { logConcept } from '../lib/graph.js';
+import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, recordAttempt, quizResultsToGrades, structurePrompt } from '../lib/protocol.js';
+import { ProtocolGate, AssessBlock, buildAssessment } from './shared/Protocol.jsx';
+import { DEPTH_LABELS } from '../lib/rigor.js';
 import MD from './shared/MD.jsx';
 import QuizMode from './shared/QuizMode.jsx';
 import { ThinkingDots } from './shared/Common.jsx';
@@ -32,7 +34,8 @@ function YardLines({ modules }) {
 }
 
 export default function LearningLadder() {
-  const { captureRoute, clearCapture } = useApp();
+  const { captureRoute, clearCapture, setGraph } = useApp();
+  const [gate, setGate] = useState(null); // phase 1: { topic }
   const [view,   setView]   = useState('home'); // home | view | session | quiz
   const [index,  setIndex]  = useState(() => loadIndex());
   const [ladder, setLadder] = useState(null);
@@ -50,18 +53,25 @@ export default function LearningLadder() {
 
   const refreshIndex = () => setIndex(loadIndex());
 
-  const build = async () => {
-    if (!topicInput.trim() || generating) return;
+  // Phase 1: the pretest sets WHERE the ladder starts (depth → first rung level).
+  const build = () => { if (topicInput.trim() && !generating) setGate({ topic: topicInput.trim() }); };
+  const confirmBuild = async (g) => {
+    const topic = gate.topic; setGate(null);
     setGenerating(true); setGenError('');
     try {
+      const grounding = groundingForDepth(await g.groundingPromise, g.depth);
+      const inv = inventoryPrompt(assess({ subject: topic }));
+      const start = `\n\nSTARTING LEVEL (from the learner's pretest): ${DEPTH_LABELS[g.depth]} — ${g.proposal?.reason || ''} ${g.depth === 'surface' || g.depth === 'standard' ? 'Begin with foundations.' : 'Skip the basics they already showed they know; start at the first rung that would challenge them.'}`;
+      const gp = groundingPrompt(grounding);
       const raw = await callClaude({
         system: SYSTEM_LEARNING,
-        messages: [{ role: 'user', content: buildLadderPrompt(topicInput.trim(), GOALS.find(g => g.id === goal)?.label) }],
+        messages: [{ role: 'user', content: `${buildLadderPrompt(topic, GOALS.find(gl => gl.id === goal)?.label)}${start}${gp ? `\n\n${gp}\nBuild the rungs from this grounding and territory.` : ''}${inv ? `\n\n${inv}` : ''}` }],
         maxTokens: 1600,
       });
       const parsed = JSON.parse(raw.replace(/```json|```/g, '').trim());
       if (!parsed.modules?.length) throw new Error('empty');
-      const l = saveLadder(buildLadder({ topic: topicInput.trim(), goal, modules: parsed.modules }));
+      const assessment = buildAssessment({ subject: topic, gate: g, grounding: groundingFrom(grounding) });
+      const l = saveLadder({ ...buildLadder({ topic, goal, modules: parsed.modules }), depth: g.depth, grounding, assessment });
       setLadder(l); refreshIndex(); setTopicInput(''); setView('view');
     } catch {
       setGenError('Could not build a ladder — try rephrasing the topic.');
@@ -82,11 +92,13 @@ export default function LearningLadder() {
     const graded = results.filter(r => r.score !== null);
     const pct = graded.length ? Math.round((graded.filter(r => r.score > 0).length / graded.length) * 100) : 0;
     recordQuizResult({ topicId: `ladder_${ladder.id}_${mod.id}`, topicLabel: `${ladder.topic} — ${mod.title}`, results });
+    // Phase 6 via the shared protocol — pass or fail, the attempt is the signal:
+    // cards by performance, the retrieval record, and confidence from the score.
+    recordAttempt({ subject: ladder.topic, surface: 'ladder', artifactId: `ladder:${ladder.id}:${mod.id}`, results: quizResultsToGrades(results), source: `${ladder.topic} — ${mod.title}` })
+      .then((r) => { if (r.graph) setGraph?.(r.graph); });
     if (pct >= PASS_PCT) {
       const updated = completeModule(ladder, mod.id);
       setLadder(updated); refreshIndex();
-      // Completing a rung records the ladder's subject as a concept.
-      logConcept({ topic: ladder.topic, source: ladder.topic, module: 'ladder', confidence: Math.round(pct / 10) });
       return { passed: true, pct };
     }
     return { passed: false, pct };
@@ -112,9 +124,10 @@ export default function LearningLadder() {
               </button>
             ))}
           </div>
-          <button type="button" className="ll-primary tap" data-block="" onClick={build} disabled={!topicInput.trim() || generating} aria-busy={generating || undefined}>
+          <button type="button" className="ll-primary tap" data-block="" onClick={build} disabled={!topicInput.trim() || generating || !!gate} aria-busy={generating || undefined}>
             {generating ? 'Designing your path…' : 'Build my ladder →'}
           </button>
+          {gate && <ProtocolGate subject={gate.topic} kind="subject" confirmLabel="Build ladder" onConfirm={confirmBuild} onCancel={() => setGate(null)} />}
           {generating && <div className="ll-center"><ThinkingDots color="var(--accent-text)" /></div>}
           {genError && <div className="ll-err">{genError}</div>}
         </div>
@@ -146,13 +159,13 @@ export default function LearningLadder() {
 
   // ── Session (scoped study chat) ───────────────────────────────────────────
   if (view === 'session' && ladder && activeMod) {
-    return <LadderSession topic={ladder.topic} goalLabel={GOALS.find(g => g.id === ladder.goal)?.label} mod={activeMod}
+    return <LadderSession topic={ladder.topic} goalLabel={GOALS.find(g => g.id === ladder.goal)?.label} mod={activeMod} grounding={ladder.grounding}
       onQuiz={() => setView('quiz')} onBack={() => setView('view')} />;
   }
 
   // ── Quiz ──────────────────────────────────────────────────────────────────
   if (view === 'quiz' && ladder && activeMod) {
-    return <LadderQuiz topic={ladder.topic} mod={activeMod}
+    return <LadderQuiz topic={ladder.topic} mod={activeMod} sourceTier={ladder.grounding?.tier || 'inferred'}
       onComplete={(results) => onModulePass(activeMod, results)}
       onBack={() => setView('view')} onDone={() => setView('view')} />;
   }
@@ -169,6 +182,7 @@ export default function LearningLadder() {
         {isStale(ladder, 'ladder') && <span className="ll-stale">prompt updated → rebuild</span>}
       </div>
       <YardLines modules={ladder.modules} />
+      {ladder.assessment && <AssessBlock assessment={ladder.assessment} />}
 
       {ladder.modules.map((m, i) => {
         const locked = m.status === 'locked';
@@ -209,14 +223,14 @@ export default function LearningLadder() {
 }
 
 // ── Scoped study chat for one module ────────────────────────────────────────
-function LadderSession({ topic, goalLabel, mod, onQuiz, onBack }) {
+function LadderSession({ topic, goalLabel, mod, grounding, onQuiz, onBack }) {
   const bottomRef = useRef(null);
   const buildRequest = useCallback(() => ({
     system: {
       cached: SYSTEM_LEARNING,
-      dynamic: `\n\nLEARNING LADDER — SCOPED SESSION\nSubject: "${topic}"\nGoal: ${goalLabel || 'mastery'}\nModule: "${mod.title}"\nObjectives:\n${(mod.objectives || []).map(o => `- ${o}`).join('\n')}\n\nTeach ONLY toward these objectives: concept → analogy → example from the subject itself → check for understanding. Stay on this rung; don't jump ahead. When CB seems ready, tell him to take the module quiz.`,
+      dynamic: `\n\nLEARNING LADDER — SCOPED SESSION\nSubject: "${topic}"\nGoal: ${goalLabel || 'mastery'}\nModule: "${mod.title}"\nObjectives:\n${(mod.objectives || []).map(o => `- ${o}`).join('\n')}\n\nTeach ONLY toward these objectives: concept → analogy → example from the subject itself → check for understanding. Stay on this rung; don't jump ahead. When CB seems ready, tell him to take the module quiz.${grounding ? `\n\n${groundingPrompt(grounding)}` : ''}\n\n${structurePrompt('surface', { scope: 'tiers' })}`,
     },
-  }), [topic, goalLabel, mod]);
+  }), [topic, goalLabel, mod, grounding]);
 
   const { messages, input, setInput, loading, streamText, send } = useChatThread({ buildRequest });
 
@@ -268,7 +282,7 @@ function LadderSession({ topic, goalLabel, mod, onQuiz, onBack }) {
 }
 
 // ── Module quiz — pass advances the ladder ──────────────────────────────────
-function LadderQuiz({ topic, mod, onComplete, onBack, onDone }) {
+function LadderQuiz({ topic, mod, sourceTier = 'inferred', onComplete, onBack, onDone }) {
   const [questions, setQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [outcome, setOutcome] = useState(null); // { passed, pct }
@@ -312,7 +326,7 @@ function LadderQuiz({ topic, mod, onComplete, onBack, onDone }) {
           <ThinkingDots color="var(--accent-text)" />
         </div>
       ) : (
-        <QuizMode questions={questions} color="var(--accent-text)" onComplete={(results) => setOutcome(onComplete(results))} />
+        <QuizMode questions={questions} color="var(--accent-text)" sourceTier={sourceTier} onComplete={(results) => setOutcome(onComplete(results))} />
       )}
     </div>
   );

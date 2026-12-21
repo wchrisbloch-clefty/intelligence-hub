@@ -34,6 +34,9 @@ import ProviderTag from './shared/ProviderTag.jsx';
 import { ThinkingDots } from './shared/Common.jsx';
 import { SectionSkeleton, SectionError } from './shared/SectionState.jsx';
 import MentalModelChip from './shared/MentalModelChip.jsx';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
+import ReadAloud from './shared/ReadAloud.jsx';
+import { splitRetrieval, streamBody, retrievalInstruction, inventoryPrompt, assess } from '../lib/protocol.js';
 import './book-club.css';
 
 const STUDY_MODES = [
@@ -247,7 +250,7 @@ ${bodySections}
 A one-page, scannable field summary — the whole book in bullets to reread in two minutes.
 ${rigor ? `\n${rigor}\n` : ''}${personal ? `\n${personal}\n` : ''}
 ${VOICE}
-Then output a line containing only ---CARDS--- and, after it, ONLY a JSON array of 8 to 10 self-quiz flashcards: [{"front":"question","back":"answer"}]. Output the ---CARDS--- marker and the array even if the guide ran long. No prose after the marker.`;
+Then output a line containing only ---CARDS--- and, after it, ONLY a JSON array of 6 to 8 RETRIEVAL-PRACTICE items: [{"front":"question","back":"answer"}]. Each question must make the reader PRODUCE the answer from memory (recall or application — never yes/no, never recognition); cover each key framework at least once. The reader attempts these inline right after reading. Output the ---CARDS--- marker and the array even if the guide ran long. No prose after the marker.`;
 };
 
 // A single-chapter deep dive. Structure (the chapter title + its order) is as
@@ -278,7 +281,9 @@ One worked example from the book's own world. ${lensClause}
 One concrete signal a practitioner would OBSERVE if this chapter's idea is NOT working, plus a review horizon (a metric threshold or a date).
 Tag claims by tier per the note above: the chapter title/order carries its structure tier; the analysis is \`[inferred]\`.
 
-${VOICE}`;
+${VOICE}
+
+${retrievalInstruction(3)}`;
 };
 
 // Pull the framework NAMES out of the guide's "## Key Frameworks" section so each
@@ -305,24 +310,21 @@ export function extractFrameworks(body) {
   return [...new Set(out.filter(Boolean))];
 }
 
-// Parse the trailing ---CARDS--- JSON into Vault cards. Hardened: strips fences,
-// finds the array even if the model wrapped it in stray prose, and accepts
-// front/back or q/a or question/answer keys. Returns the count actually created.
-function parseAndVaultCards(cardsRaw, book) {
-  if (!cardsRaw) return 0;
-  let text = cardsRaw.replace(/```json|```/gi, '').trim();
-  const start = text.indexOf('['), end = text.lastIndexOf(']');
-  if (start !== -1 && end > start) text = text.slice(start, end + 1);
-  let arr;
-  try { arr = JSON.parse(text); } catch { return 0; }
-  if (!Array.isArray(arr)) return 0;
-  let added = 0;
-  for (const c of arr) {
-    const front = c?.front || c?.q || c?.question;
-    const back = c?.back || c?.a || c?.answer;
-    if (front && back && createCard({ front: String(front), back: String(back), source: book.title, module: 'books', topic: book.title }).created) added++;
-  }
-  return added;
+// Batch AA / phase 6: the guide's trailing ---CARDS--- block is no longer
+// auto-vaulted untested. splitRetrieval (protocol.js) parses it into retrieval
+// items the reader attempts INLINE; each attempt writes the deck by performance.
+
+// What grounding a book actually has — the ASSESS block's grounding line.
+function bookGrounding(b, { webThesis = '' } = {}) {
+  if (!b) return { kind: 'none' };
+  const ug = b.userGrounding;
+  if (ug) { const m = groundingTypeMeta(ug.type); return { kind: 'user', label: m.label, tier: m.tier || 'verified' }; }
+  const n = b.retrievedTOC?.toc ? chaptersOnly(typeTOC(b.retrievedTOC.toc)).length : 0;
+  if (n) return { kind: 'catalog', label: b.retrievedTOC.sourceLabel || 'catalog', detail: `${n} chapters`, tier: 'reported' };
+  if (b.description) return { kind: 'publisher', label: b.source || 'catalog description', tier: 'reported' };
+  if (webThesis) return { kind: 'web', detail: 'thesis retrieved from web sources', tier: 'reported' };
+  if (b.verified) return { kind: 'none', detail: `Catalog confirms this book exists (${b.source || 'catalog'}${b.publishedDate ? `, ${b.publishedDate}` : ''}); no contents retrieved — generating from general knowledge, tiered [inferred].` };
+  return { kind: 'none', detail: 'No catalog record found; generating from general knowledge, tiered [inferred].' };
 }
 
 const PROMPTS = {
@@ -338,7 +340,7 @@ const PROMPTS = {
 };
 
 export default function BookClub() {
-  const { isMobile, isDesktop, openStudio, captureRoute, clearCapture } = useApp();
+  const { isMobile, isDesktop, openStudio, captureRoute, clearCapture, setGraph } = useApp();
   // Lens is remembered PER BOOK — a work-framed read of one title shouldn't
   // reset the personal framing chosen for another. Stored as { [bookId]: lensId }.
   const [lensByBook, setLensByBook] = useState(() => readLocal(LENS_KEY, {}));
@@ -354,6 +356,8 @@ export default function BookClub() {
   // (evidence + sources + lineage + "Where This Breaks Down"); dial to expert for
   // the disconfirming test + friction, or down to standard/surface.
   const [depth, setDepth] = useState('deep');
+  // Phase 1 gate (pretest → inventory → proposed depth) for the study guide.
+  const [guideGate, setGuideGate] = useState(null);
   const [readNext, setReadNext] = useState([]); // networked "read next" recs for the current guide
   const [pruned, setPruned] = useState([]); // junk concepts swept from the graph on mount (reported once)
   // Per-chapter deep dives + read/dived progress, keyed by book id.
@@ -643,12 +647,15 @@ export default function BookClub() {
       const reply = await callClaude({
         system: SYSTEM_LEARNING,
         messages: [{ role: 'user', content: buildChapterPrompt(selectedBook, ch.title, ch.n - 1, lensClauseOf(lens), tier) }],
-        maxTokens: 1600, job: 'reason', onProvider: (p) => { provider = p; },
+        maxTokens: 2000, job: 'reason', onProvider: (p) => { provider = p; },
       });
+      const { body: diveBody, items } = splitRetrieval(reply);
       // Cap at the STRUCTURE tier — the chapter title can hold [verified]/[reported]
       // while the analysis the model marked [inferred] stays inferred.
-      const body = capTierMarkers(reply.trim(), tier || 'inferred', { reportedSource: `${selectedBook.fullTitle || selectedBook.title}, Ch. ${ch.n}` });
-      const dive = { body, provider, lens, chapter: ch.title, n: ch.n, structureTier: tier, createdAt: Date.now(), ...stampVersion('studyGuide') };
+      const body = capTierMarkers(diveBody, tier || 'inferred', { reportedSource: `${selectedBook.fullTitle || selectedBook.title}, Ch. ${ch.n}` });
+      const chSubject = `${selectedBook.title} — ${ch.title}`;
+      const assessment = buildAssessment({ subject: chSubject, gate: null, grounding: bookGrounding(selectedBook) });
+      const dive = { body, provider, lens, chapter: ch.title, n: ch.n, structureTier: tier, assessment, retrieval: { items, attempt: null }, createdAt: Date.now(), ...stampVersion('studyGuide') };
       await persistChapterDives({ ...chapterDives, [bid]: { ...(chapterDives[bid] || {}), [key]: dive } });
       // Mark dived in progress.
       const cur = chapterState(chapterProgress[bid], ch, legacy) || {};
@@ -656,11 +663,20 @@ export default function BookClub() {
       setChapterProgress(nextProg); writeThrough(CHAPTER_PROGRESS_KEY, nextProg);
       // Chapter-level graph signal: source = book, ref carries the chapter location
       // so Skills sees per-chapter progress, not one lump observation per book.
-      logConcept({ topic: `${selectedBook.title} — ${ch.title}`, source: selectedBook.title, module: 'books', confidence: 5, refs: [selectedBook.title, `Ch. ${ch.n}`] });
+      // Exposure is logged WITHOUT a confidence — confidence comes only from the
+      // retrieval attempt (phase 6), never from having generated something.
+      logConcept({ topic: chSubject, source: selectedBook.title, module: 'books', refs: [selectedBook.title, `Ch. ${ch.n}`] });
     } catch (e) {
       await persistChapterDives({ ...chapterDives, [bid]: { ...(chapterDives[bid] || {}), [key]: { body: `Couldn't generate this chapter dive. ${e?.message || 'Providers unavailable.'}`, error: true, createdAt: Date.now() } } });
     }
     setChapterLoading(null);
+  };
+
+  // Phase 6: persist a retrieval attempt onto its chapter dive.
+  const saveChapterAttempt = async (bid, key, attempt) => {
+    const d = chapterDives[bid]?.[key];
+    if (!d) return;
+    await persistChapterDives({ ...chapterDives, [bid]: { ...(chapterDives[bid] || {}), [key]: { ...d, retrieval: { ...(d.retrieval || {}), attempt } } } });
   };
 
   // Per-book lens, defaulting to Both. Persist through the awaited/revert path so
@@ -794,7 +810,7 @@ export default function BookClub() {
   const retryGeneration = () => {
     const last = lastGenRef.current;
     if (loading || !last) return;
-    if (last.kind === 'guide') generateGuide({ ungrounded: !!last.ungrounded });
+    if (last.kind === 'guide') generateGuide({ ungrounded: !!last.ungrounded, gate: last.gate });
     else handleDeepDiveFor(last.modeId);
   };
   // A failure from a previous book never bleeds into the next one.
@@ -832,7 +848,7 @@ export default function BookClub() {
     } catch { return []; }
   };
 
-  const generateGuide = async ({ ungrounded = false } = {}) => {
+  const generateGuide = async ({ ungrounded = false, gate = null } = {}) => {
     if (!selectedBook) return;
     // Grounding gate — a post-cutoff book the model can't reach, with no retrieved
     // TOC and no user copy, must NOT silently generate ungrounded. Block until the
@@ -846,7 +862,13 @@ export default function BookClub() {
       return;
     }
     setNeedsGrounding(false);
-    lastGenRef.current = { kind: 'guide', ungrounded };
+    // Phase 1 (ASSESS): the pretest + inventory gate runs before anything is
+    // generated. Its confirm re-enters here with the chosen depth.
+    if (!gate) { setGuideGate({ ungrounded }); return; }
+    setGuideGate(null);
+    const useDepth = gate.depth || depth;
+    setDepth(useDepth);
+    lastGenRef.current = { kind: 'guide', ungrounded, gate };
     setGenErr('');
     setMode('guide'); setIsGuide(true); setLoading(true); setResult(''); setResultProvider(''); setVaulted(false); setGuideCards(0); setGuideErr(''); setGuideLens(lens); setReadNext([]);
     let provider = '';
@@ -892,6 +914,9 @@ export default function BookClub() {
         try {
           grounding.webThesis = await callClaude({
             system: 'You retrieve factual information about a specific book from current sources. Report only what is actually about THIS title — never substitute the author’s other books, even by the same author. If you cannot find THIS specific book, reply exactly NOT FOUND (do not answer from a similarly-titled or better-known book).',
+            // searchEnabled is what actually retrieves — `job:'web'` alone routes
+            // to a model with no search tool, i.e. recall dressed as retrieval.
+            searchEnabled: true,
             messages: [{ role: 'user', content: `For the book "${grounding.fullTitle}" by ${selectedBook.author}${grounding.publishedDate ? ` (published ${grounding.publishedDate})` : ''}, report, using current sources about THIS title specifically:\n1. Its actual core thesis (1–2 sentences).\n2. Its chapter or section structure.\n3. The NAMED frameworks, models, or key concepts it introduces — the actual terms this book uses.\nBe concise and factual. If you cannot confirm these for THIS specific title, reply exactly NOT FOUND.` }],
             job: 'web',
             maxTokens: 1200,
@@ -908,25 +933,28 @@ export default function BookClub() {
       // wall-clock abort mid-generation). The trailing ---CARDS--- JSON is hidden
       // from the live view; callClaude still returns the full text to parse.
       let acc = '';
+      // The inventory is recomputed WITH the grounding actually obtained, and its
+      // record (items missed before) feeds the prompt — the loop.
+      const assessment = buildAssessment({ subject: selectedBook.title, gate, grounding: bookGrounding(selectedBook, { webThesis: grounding.webThesis }) });
+      const inv = inventoryPrompt(assess({ subject: selectedBook.title }));
       const reply = await callClaude({
         system: SYSTEM_LEARNING,
-        messages: [{ role: 'user', content: buildGuidePrompt(selectedBook, lensClauseOf(lens), guidePersonalSection(selectedBook, grounding), grounding, depth) }],
+        messages: [{ role: 'user', content: `${buildGuidePrompt(selectedBook, lensClauseOf(lens), guidePersonalSection(selectedBook, grounding), grounding, useDepth)}${inv ? `\n\n${inv}` : ''}` }],
         // High ceiling — a real six-section guide plus 8–10 cards. The old 1500
         // cap is why this produced stubs.
         maxTokens: 6000,
         job: 'reason',
         onProvider: (p) => { provider = p; setResultProvider(p); },
-        onToken: (t) => { acc += t; setResult(acc.split('---CARDS---')[0].trim()); },
+        onToken: (t) => { acc += t; setResult(streamBody(acc)); },
       });
-      const [rawBody, cardsRaw] = reply.split('---CARDS---');
+      const { body: rawBody, items } = splitRetrieval(reply);
       // Enforce the tier ceiling. `verified` is honest ONLY when the reader
       // supplied a copy from the book (grounding.tier === 'verified'); otherwise
       // cap at 'reported' (grounded) or 'inferred'. A model over-claims however
       // firmly the prompt forbids it — this rewrite is the guarantee.
-      const body = capTierMarkers(rawBody.trim(), grounding.tier, { reportedSource: grounding.fullTitle || selectedBook.title });
+      const body = capTierMarkers(rawBody, grounding.tier, { reportedSource: grounding.fullTitle || selectedBook.title });
       setResult(body);
-      const added = parseAndVaultCards(cardsRaw, selectedBook);
-      setGuideCards(added);
+      setGuideCards(items.length);
       // Networked read-next; if the model returns nothing parseable, fall back to
       // the curated graph recommender so the guide always ships a reading map.
       let recs = await generateReadNext(selectedBook, grounding);
@@ -940,13 +968,14 @@ export default function BookClub() {
       setReadNext(recs);
       // Persist the guide so it survives a refresh (regenerable, never lost).
       // Awaited/revert: a failed on-device write surfaces an error, doesn't vanish.
-      await persistGuide({ bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth, provider, body, cards: added, readNext: recs, verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis), createdAt: Date.now(), ...stampVersion('studyGuide') });
-      logConcept({ topic: selectedBook.title, source: selectedBook.title, module: 'books', confidence: 6, refs: selectedBook.author ? [selectedBook.author] : [] });
+      await persistGuide({ bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth: useDepth, provider, body, cards: 0, assessment, retrieval: { items, attempt: null }, readNext: recs, verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis), createdAt: Date.now(), ...stampVersion('studyGuide') });
+      // Exposure only — no confidence. Confidence comes from the retrieval attempt.
+      logConcept({ topic: selectedBook.title, source: selectedBook.title, module: 'books', refs: selectedBook.author ? [selectedBook.author] : [] });
       // Each framework the guide names becomes its own concept, sharing the book
       // as source so they interlink and surface in Connected Knowledge. Awaited
       // in sequence so the concurrent read-modify-writes don't clobber each other.
       for (const fw of extractFrameworks(body)) {
-        await logConcept({ topic: fw, source: selectedBook.title, module: 'books', confidence: 5, refs: [selectedBook.title] });
+        await logConcept({ topic: fw, source: selectedBook.title, module: 'books', refs: [selectedBook.title] });
       }
     } catch (e) {
       // Real cause, not "check your connection" — the study guide runs job:'reason'
@@ -1432,8 +1461,15 @@ export default function BookClub() {
                                       <SectionError label="this chapter dive" onRetry={() => generateChapterDive(e)} detail={dive.body} />
                                     ) : dive ? (
                                       <div>
-                                        {dive.provider && <div className="bc-ch-provider"><ProviderTag provider={dive.provider} /></div>}
+                                        {dive.provider && <div className="bc-ch-provider"><ProviderTag provider={dive.provider} /> <TestStateChip hasItems={!!dive.retrieval?.items?.length} attempt={dive.retrieval?.attempt} /></div>}
+                                        {dive.assessment && <AssessBlock assessment={dive.assessment} />}
+                                        <ReadAloud text={dive.body} id={`chdive:${bid}:${key}`} title={e.title} />
                                         <MD text={dive.body} color="var(--accent-text)" />
+                                        {dive.retrieval?.items?.length > 0 && (
+                                          <RetrievalCheck items={dive.retrieval.items} subject={`${selectedBook.title} — ${e.title}`} surface="books"
+                                            artifactId={`chdive:${bid}:${key}`} source={selectedBook.title} attempt={dive.retrieval.attempt}
+                                            onGraph={setGraph} onAttempt={(attempt) => saveChapterAttempt(bid, key, attempt)} />
+                                        )}
                                         {!dive.error && isStale(dive, 'studyGuide') && (
                                           <button type="button" onClick={() => generateChapterDive(e)} className="bc-btn bc-ch-regen tap" data-accent>
                                             Regenerate (prompt updated)
@@ -1481,6 +1517,16 @@ export default function BookClub() {
                     <Icon name="BookOpen" size={14} aria-hidden="true" /> {savedGuide ? 'Regenerate Study Guide' : 'Generate Study Guide'}
                   </button>
                 </div>
+
+                {guideGate && selectedBook && (
+                  <ProtocolGate
+                    subject={selectedBook.fullTitle || selectedBook.title}
+                    kind="book" ground={false} fallback={depth}
+                    groundingHint={bookGrounding(selectedBook)}
+                    confirmLabel="Generate study guide"
+                    onConfirm={(g) => generateGuide({ ungrounded: !!guideGate.ungrounded, gate: g })}
+                    onCancel={() => setGuideGate(null)} />
+                )}
 
                 {/* A saved guide is one click away — never lost on refresh. */}
                 {savedGuide && !(isGuide && result) && (() => {
@@ -1548,7 +1594,7 @@ export default function BookClub() {
                     <div className="bc-result-head">
                       <div className="bc-result-label">
                         <div className="bc-result-kicker">
-                          {isGuide ? <><Icon name="BookOpen" size={12} aria-hidden="true" /> Study Guide · {LENSES.find(l => l.id === guideLens)?.label} lens</> : <><Icon name={STUDY_MODES.find(m => m.id === mode)?.icon} size={12} aria-hidden="true" /> {STUDY_MODES.find(m => m.id === mode)?.label}</>}
+                          {isGuide ? <><Icon name="BookOpen" size={12} aria-hidden="true" /> Study Guide · {LENSES.find(l => l.id === guideLens)?.label} lens {!loading && <TestStateChip hasItems={!!savedGuide?.retrieval?.items?.length} attempt={savedGuide?.retrieval?.attempt} />}</> : <><Icon name={STUDY_MODES.find(m => m.id === mode)?.icon} size={12} aria-hidden="true" /> {STUDY_MODES.find(m => m.id === mode)?.label}</>}
                         </div>
                         <ProviderTag provider={resultProvider} />
                       </div>
@@ -1568,9 +1614,18 @@ export default function BookClub() {
                         )}
                       </div>
                     </div>
+                    {isGuide && !loading && savedGuide?.assessment && <AssessBlock assessment={savedGuide.assessment} />}
+                    {!loading && <ReadAloud text={result} id={`guide:${selectedBook.id}:${isGuide ? (savedGuide?.createdAt || 'live') : mode}`} title={selectedBook.title} />}
                     {isGuide
                       ? <ArtifactSections text={result} color="var(--accent-text)" isMobile={isMobile} isDesktop={isDesktop} />
                       : <MD text={result} color="var(--accent-text)" />}
+                    {/* Phase 6 — the guide is unfinished until its retrieval items are attempted. */}
+                    {isGuide && !loading && savedGuide?.retrieval?.items?.length > 0 && (
+                      <RetrievalCheck items={savedGuide.retrieval.items} subject={selectedBook.title} surface="books"
+                        artifactId={`guide:${selectedBook.id}`} source={selectedBook.title} attempt={savedGuide.retrieval.attempt}
+                        onGraph={setGraph}
+                        onAttempt={(attempt) => persistGuide({ ...savedGuide, retrieval: { ...savedGuide.retrieval, attempt } })} />
+                    )}
                     {/* On-demand mental-model reframe of the guide shown — nothing runs until tapped. */}
                     {isGuide && !loading && (
                       <MentalModelChip title={selectedBook.title} body={result} />
@@ -1621,11 +1676,6 @@ export default function BookClub() {
                     )}
                     {isGuide && !loading && (
                       <div className="bc-extra" data-row>
-                        {guideCards > 0 && (
-                          <span className="bc-cards-pill">
-                            ✓ {guideCards} self-quiz card{guideCards === 1 ? '' : 's'} added to Vault
-                          </span>
-                        )}
                         <button type="button" onClick={sendGuideToStudio} className="bc-btn bc-studio tap" data-accent>
                           Send to Studio ↗
                         </button>

@@ -3,6 +3,8 @@ import { useApp } from '../App.jsx';
 import { callClaude, saveNotes, uid } from '../utils.js';
 import { SYSTEM_BASE } from '../constants.js';
 import { isPostCutoff } from '../lib/bookVerify.js';
+import { retrievalInstruction, splitRetrieval, retrievalRecord } from '../lib/protocol.js';
+import { AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
 import { TIER_INSTRUCTION } from '../lib/rigor.js';
 import { USER_GROUNDING_TYPES, groundingTypeMeta } from '../lib/sourceGrounding.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
@@ -143,6 +145,10 @@ function TalkCard({ talk, onSaveToVault }) {
   const [userSrc,   setUserSrc]   = useState(null); // transcript / notes the user supplied
   // Failure as STATE, not content (used to be written into `analysis`).
   const [err,       setErr]       = useState('');
+  const [items,     setItems]     = useState([]);
+  const [assessment, setAssessment] = useState(null);
+  const tedSubject = `${talk.title} (${talk.speaker})`;
+  const [attempt,   setAttempt]   = useState(() => retrievalRecord(tedSubject).attempts.find((a) => a.artifactId === `ted:${talk.title}`) || null);
 
   const analyze = () => {
     if (analysis) { setExpanded(e => !e); return; }
@@ -161,7 +167,8 @@ function TalkCard({ talk, onSaveToVault }) {
           webThesis = await callClaude({
             system: 'You retrieve the actual argument of one specific TED talk from current sources. Report only what is truly in THIS talk; if you cannot find it, reply exactly NOT FOUND.',
             messages: [{ role: 'user', content: `What is the actual core argument and structure of the TED talk "${talk.title}" by ${talk.speaker} (${talk.year})?` }],
-            job: 'web', maxTokens: 600,
+            // searchEnabled is what retrieves — `job:'web'` alone is model recall.
+            searchEnabled: true, job: 'web', maxTokens: 600,
           });
           if (/^\s*NOT FOUND/i.test(webThesis)) webThesis = '';
         } catch { /* best-effort */ }
@@ -179,9 +186,13 @@ Give CB a tight intelligence brief. Format:
 Context: ${talk.relevanceNote}
 Be blunt. CB-style. No fluff.
 
-${TIER_INSTRUCTION}`;
-      const reply = await callClaude({ system: SYSTEM_BASE, messages: [{ role: 'user', content: prompt }], maxTokens: 700 });
-      setAnalysis(reply);
+${TIER_INSTRUCTION}
+
+${retrievalInstruction(3)}`;
+      const reply = await callClaude({ system: SYSTEM_BASE, messages: [{ role: 'user', content: prompt }], maxTokens: 1000 });
+      const split = splitRetrieval(reply);
+      setAnalysis(split.body); setItems(split.items);
+      setAssessment(buildAssessment({ subject: tedSubject, gate: null, grounding: gm ? { kind: 'user', label: gm.label, tier: gm.tier } : webThesis ? { kind: 'web', detail: 'talk argument retrieved from web sources', tier: 'reported' } : { kind: 'none', detail: `Anchored on title/speaker/year only${isPostCutoff(String(talk.year)) ? '; the web pass found nothing' : ''} — the brief is model knowledge, tiered [inferred].` } }));
     } catch (e) {
       setErr(e?.message || 'The AI providers were unavailable.');
     }
@@ -238,7 +249,13 @@ ${TIER_INSTRUCTION}`;
                 <SourceGrounding value={userSrc} onSave={(v) => { setUserSrc(v); runAnalysis(); }} onClear={() => setUserSrc(null)} types={SRC_TYPES}
                   label="I have the transcript / notes — paste to ground this" />
               </div>
+              {assessment && <AssessBlock assessment={assessment} />}
+              {analysis && <div className="ted-state"><TestStateChip hasItems={items.length > 0} attempt={attempt} /></div>}
               <MD text={analysis} color="var(--accent-text)" />
+              {items.length > 0 && (
+                <RetrievalCheck items={items} subject={tedSubject} surface="ted" artifactId={`ted:${talk.title}`} source={talk.title}
+                  attempt={attempt} onAttempt={setAttempt} />
+              )}
               {analysis && !vaulted && (
                 <button type="button" onClick={saveToVault} className="ted-vault tap">
                   <Icon name="Landmark" aria-hidden="true" /> Save to Vault
