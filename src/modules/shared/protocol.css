@@ -78,3 +78,11 @@
 .pt-due-topic { display: flex; justify-content: space-between; gap: 10px; font-size: var(--fs-sm); color: var(--text-secondary); padding: 6px 0; border-top: 1px solid var(--border); min-width: 0; }
 .pt-due-topic span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-due-empty { font-size: var(--fs-sm); color: var(--text-subtle); line-height: var(--lh-ui); }
+
+/* Citation check line (Batch AA). */
+.pt-cite { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-sm); color: var(--text-muted); margin: 8px 0; padding: 6px 10px; border: 1px solid var(--caution); border-radius: var(--radius-sm); min-width: 0; }
+.pt-cite[data-clean] { border-color: var(--border); }
+.pt-cite-head { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.pt-cite-toggle { min-height: 44px; padding: 0 10px; background: none; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--accent-text); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+.pt-cite-list { flex-basis: 100%; margin: 4px 0 0; padding-left: 18px; color: var(--text-subtle); line-height: var(--lh-ui); }
+.pt-cite-list li { margin-bottom: 3px; overflow-wrap: anywhere; }

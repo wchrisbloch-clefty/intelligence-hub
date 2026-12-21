@@ -141,5 +141,21 @@ for (const [vp, th, sz] of [[DESK, 'dark', '1280-dark'], [PHONE, 'light', '390-l
   await ctx.close();
 }
 
+// 5 — Citation check line: a board synthesis citing one real card and one recalled source.
+{
+  const board = [{ id: 'c1', content: 'https://www.pon.harvard.edu/tactical-empathy', type: 'url', column: 'collecting', createdAt: now }];
+  for (const [vp, th, sz] of [[PHONE, 'dark', '390-dark'], [DESK, 'light', '1280-light']]) {
+    const { page, ctx } = await open(vp, th, 'research', { aether_board: board });
+    await page.route('**/api/chat', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ text: '## Brief\nLabels defuse objections [reported: pon.harvard.edu]. Calibrated questions beat demands [reported: Getting to Yes (Fisher & Ury)].', provider: 'stub' }) }));
+    await page.getByRole('button', { name: /Board/i }).first().click().catch(() => {});
+    await page.click('text=AI Synthesize All');
+    await page.waitForSelector('.pt-cite');
+    await page.click('.pt-cite-toggle');
+    log.push(`citation line (${sz}): ${(await page.locator('.pt-cite').innerText()).replace(/\n+/g, ' / ')}`);
+    await shot(page, `citation-line-${sz}`, '.rh-synth');
+    await ctx.close();
+  }
+}
+
 await browser.close(); server.kill();
 console.log('\n' + log.join('\n'));

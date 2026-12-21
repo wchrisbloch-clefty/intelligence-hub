@@ -255,3 +255,31 @@ export function TestStateChip({ attempt, hasItems }) {
     ? <span className="pt-state" data-state="tested">Tested {attempt.pct}%</span>
     : <span className="pt-state" data-state="untested">Unfinished — not tested</span>;
 }
+
+// The citation check's visible line (Batch AA). Shows what was confirmed against
+// retrieval and WHY anything was downgraded ("model recall of X, not retrieved"),
+// so a bare [inferred] badge still carries its reason.
+export function CitationLine({ report }) {
+  const [open, setOpen] = useState(false);
+  if (!report?.checked) return null;
+  const d = report.downgraded || [];
+  return (
+    <div className="pt-cite" data-clean={d.length ? undefined : ''}>
+      <span className="pt-cite-head">
+        <Icon name={d.length ? 'AlertTriangle' : 'Check'} size={13} />
+        {report.confirmed} of {report.checked} citation{report.checked === 1 ? '' : 's'} confirmed against what was retrieved
+        {d.length > 0 && <>; {d.length} downgraded to inferred</>}
+      </span>
+      {d.length > 0 && (
+        <button type="button" className="pt-cite-toggle tap" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? 'Hide reasons' : 'Why'}
+        </button>
+      )}
+      {open && (
+        <ul className="pt-cite-list">
+          {d.map((x, i) => <li key={i}><b>{x.label}</b> — {x.reason}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}

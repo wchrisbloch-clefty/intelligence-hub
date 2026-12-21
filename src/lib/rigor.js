@@ -58,8 +58,15 @@ export function normalizeDepth(depth) {
 //   reported — from secondary material: a publisher description, the author's
 //              other work, or public talks / articles (name the source).
 //   inferred — model synthesis.
+// STRICT (Batch AA citation check): `reported` means the named secondary source
+// was RETRIEVED for this answer — search results, or the description / catalog
+// record / TOC supplied in the prompt. Model memory of a real source (the author's
+// other books, a talk) is NOT reported: the founding bug — Way of Excellence
+// frameworks lifted from Stulberg's EARLIER books — was a legitimate
+// "[reported: the author's other work]" under the old rule. verifyCitations()
+// enforces this after generation; the instruction asks for it up front.
 export const TIER_INSTRUCTION =
-  'Tag each substantive claim/section with exactly one tier marker at the end of its line, by SOURCE TRUST: `[verified]` ONLY if traceable to retrieved primary source text with a location (chapter/page/timestamp), `[reported: <source>]` if it rests on secondary material — a publisher description, the author\'s other work, or public talks/articles (name the source), or `[inferred]` for your own synthesis. Every claim carries a tier; never present inference or a secondary source as verified.';
+  'Tag each substantive claim/section with exactly one tier marker at the end of its line, by SOURCE TRUST: `[verified]` ONLY if traceable to retrieved primary source text with a location (chapter/page/timestamp); `[reported: <source>]` ONLY if it rests on secondary material that was RETRIEVED or SUPPLIED for this answer — search results, or the description / catalog record / table of contents given to you — and name that source exactly as it appears there; `[inferred]` for your own synthesis AND for anything you recall from memory, even about a real, named source (the author\'s other books, a talk, an article) — say "recalled from <source>" in the sentence and tag it `[inferred]`. If you number citations [n], every [n] must be one of the retrieved results. Every claim carries a tier; never present inference, memory or an unretrieved source as reported or verified.';
 
 // The shared VOICE fragment — composed by every generating surface (signals,
 // study guides, chapter dives) so the writing lands instead of reading like a
@@ -90,6 +97,117 @@ export function capTierMarkers(text, maxTier = 'verified', { reportedSource } = 
     if (maxTier === 'reported') return reportedSource ? `[reported: ${reportedSource}]` : '[reported]';
     return '[inferred]';
   });
+}
+
+// ── Citation check: claim TRUTH, not just claim shape ───────────────────────
+// capTierMarkers checks a marker's LEVEL. verifyCitations checks its REFERENT:
+// every `[reported: X]` and every `[n]` must point at something that was actually
+// retrieved or supplied. STRICT: a referent that isn't in the evidence is model
+// recall — the badge drops to `[inferred]` (no fourth tier) and the REASON is kept
+// in the report ("model recall of X, not retrieved"), which the surface shows on
+// its visible citations line.
+//
+// referents: [{ url?, title?, label? }] — from callClaude's onSearch evidence
+// (results + API citations), groundSubject sources, and non-web grounding the
+// surface actually supplied (catalog record, publisher description, TOC source,
+// the reader's own copy, a pasted transcript).
+const STOP = new Set(['the', 'a', 'an', 'of', 'and', 'by', 'on', 'in', 'to', 'for', 'from', 'with', 'at', 'is', 'its', 'via', 'page', 'site', 'com', 'www', 'org', 'net', 'reported', 'source']);
+const toks = (s) => String(s || '').toLowerCase().replace(/https?:\/\//g, ' ').replace(/[^a-z0-9]+/g, ' ').split(' ').filter((t) => t.length > 1 && !STOP.has(t));
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
+
+export function referentsFrom({ evidence = null, sources = [], labels = [] } = {}) {
+  const out = [];
+  for (const r of [...(evidence?.results || []), ...(evidence?.citations || []), ...(sources || [])]) if (r?.url || r?.title) out.push({ url: r.url || '', title: r.title || '' });
+  for (const l of labels) if (l && String(l).trim()) out.push({ label: String(l).trim() });
+  return out;
+}
+
+// Does a cited name/line point at one of the referents?
+export function matchesReferent(cite, referents) {
+  const c = String(cite || '').trim();
+  if (!c) return false;
+  const cl = c.toLowerCase();
+  const ct = toks(c);
+  const urlInCite = (c.match(/https?:\/\/\S+/) || [])[0];
+  for (const r of referents || []) {
+    const host = hostOf(r.url);
+    if (host) {
+      if (urlInCite && hostOf(urlInCite) === host) return true;
+      const stem = host.split('.').slice(-2, -1)[0];
+      if (cl.includes(host) || (stem && stem.length > 3 && ct.includes(stem))) return true;
+    }
+    const rt = toks(`${r.title || ''} ${r.label || ''}`);
+    if (!rt.length || !ct.length) continue;
+    const name = (r.title || r.label || '').toLowerCase().trim();
+    if (name.length > 3 && (cl.includes(name) || name.includes(cl))) return true;
+    const hit = ct.filter((t) => rt.includes(t)).length;
+    if (hit / ct.length >= 0.6 && hit >= Math.min(2, ct.length)) return true;
+  }
+  return false;
+}
+
+// Parse a model-written SOURCES / References list into { n → line }.
+function sourcesList(text) {
+  const m = String(text || '').search(/(^|\n)\s*#{0,3}\s*(sources|references)\b/i);
+  if (m === -1) return { start: -1, map: {} };
+  const map = {};
+  // slice(m) may start with the newline before the heading — drop it, then skip
+  // the heading line itself (it would otherwise read as the list's end).
+  for (const line of text.slice(m).replace(/^\n/, '').split('\n').slice(1)) {
+    if (/^\s*#{1,3}\s/.test(line)) break;
+    const n = (line.match(/^\s*\[?(\d{1,2})[\].):]/) || [])[1];
+    if (n) map[n] = line;
+  }
+  return { start: m, map };
+}
+
+export function verifyCitations(text, referents = []) {
+  const src = String(text || '');
+  const report = { checked: 0, confirmed: 0, downgraded: [], at: Date.now() };
+  const { start, map } = sourcesList(src);
+  let body = start === -1 ? src : src.slice(0, start);
+  let tail = start === -1 ? '' : src.slice(start);
+
+  // 1. [reported: X] / bare [reported]
+  body = body.replace(/\[reported(?::\s*([^\]]*))?\]/gi, (full, x) => {
+    report.checked += 1;
+    const name = (x || '').trim();
+    if (name && matchesReferent(name, referents)) { report.confirmed += 1; return full; }
+    report.downgraded.push({ kind: 'reported', label: name || '(no source named)', reason: name ? `model recall of "${name}", not retrieved` : 'reported with no named source' });
+    return '[inferred]';
+  });
+
+  // 2. [n] citations against the model's own SOURCES list → the evidence.
+  const verdict = {};
+  body = body.replace(/\[(\d{1,2})\](?!\()/g, (full, n) => {
+    if (!(n in verdict)) {
+      report.checked += 1;
+      const line = map[n];
+      const ok = !!line && matchesReferent(line.replace(/^\s*\[?\d{1,2}[\].):]\s*/, ''), referents);
+      verdict[n] = ok;
+      if (ok) report.confirmed += 1;
+      else report.downgraded.push({ kind: 'cite', label: `[${n}]${line ? ` ${line.replace(/^\s*\[?\d{1,2}[\].):]\s*/, '').slice(0, 80)}` : ''}`, reason: line ? 'cited source not among the retrieved results' : 'citation number with no source behind it' });
+    }
+    return verdict[n] ? full : '';
+  });
+  if (tail) {
+    tail = tail.split('\n').map((line) => {
+      const n = (line.match(/^\s*\[?(\d{1,2})[\].):]/) || [])[1];
+      if (!n || !(n in map)) return line;
+      const ok = verdict[n] ?? matchesReferent(line.replace(/^\s*\[?\d{1,2}[\].):]\s*/, ''), referents);
+      return ok ? line : `${line} — *not retrieved (model recall)*`;
+    }).join('\n');
+  }
+  return { text: body.replace(/ {2,}/g, ' ') + tail, report };
+}
+
+// One line for the artifact: "6 of 9 citations confirmed against retrieval; 3 downgraded — …"
+export function citationLine(report) {
+  if (!report || !report.checked) return '';
+  const d = report.downgraded || [];
+  const head = `${report.confirmed} of ${report.checked} citation${report.checked === 1 ? '' : 's'} confirmed against what was retrieved`;
+  if (!d.length) return `${head}.`;
+  return `${head}; ${d.length} downgraded to inferred — ${d.slice(0, 4).map((x) => `${x.label}: ${x.reason}`).join('; ')}${d.length > 4 ? `; +${d.length - 4} more` : ''}.`;
 }
 
 // Compose the rigor block for a depth. `only` overrides the depth mapping when a

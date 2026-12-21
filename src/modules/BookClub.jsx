@@ -14,7 +14,7 @@ import { groundBook } from '../lib/groundBook.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
 import BookSuggest from './shared/BookSuggest.jsx';
 import { stampVersion, isStale, versionLabel, PROMPT_VERSION } from '../lib/promptVersion.js';
-import { rigorPrompt, DEPTHS, DEPTH_LABELS, normalizeDepth, capTierMarkers, VOICE } from '../lib/rigor.js';
+import { rigorPrompt, DEPTHS, DEPTH_LABELS, normalizeDepth, capTierMarkers, VOICE, verifyCitations, referentsFrom } from '../lib/rigor.js';
 import AskChip from './shared/AskChip.jsx';
 import Icon from './shared/Icon.jsx';
 import SaveToNotes from './shared/SaveToNotes.jsx';
@@ -34,7 +34,7 @@ import ProviderTag from './shared/ProviderTag.jsx';
 import { ThinkingDots } from './shared/Common.jsx';
 import { SectionSkeleton, SectionError } from './shared/SectionState.jsx';
 import MentalModelChip from './shared/MentalModelChip.jsx';
-import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment, CitationLine } from './shared/Protocol.jsx';
 import ReadAloud from './shared/ReadAloud.jsx';
 import { splitRetrieval, streamBody, retrievalInstruction, inventoryPrompt, assess } from '../lib/protocol.js';
 import './book-club.css';
@@ -313,6 +313,20 @@ export function extractFrameworks(body) {
 // Batch AA / phase 6: the guide's trailing ---CARDS--- block is no longer
 // auto-vaulted untested. splitRetrieval (protocol.js) parses it into retrieval
 // items the reader attempts INLINE; each attempt writes the deck by performance.
+
+// The citation check's referents for a book: ONLY what was actually supplied or
+// retrieved — the catalog record (title / full title / publisher), the publisher
+// description, the retrieved TOC's source, the reader's own copy, and any web
+// results from the thesis pass. The author's name alone is not a source, and the
+// author's OTHER books are not referents (that was the founding bug).
+function bookReferents(b, { evidence = null } = {}) {
+  if (!b) return [];
+  const labels = [b.title, b.fullTitle, b.publisher, b.source];
+  if (b.description) labels.push('publisher description', `${b.fullTitle || b.title} description`);
+  if (b.retrievedTOC?.sourceLabel) labels.push(b.retrievedTOC.sourceLabel, 'table of contents');
+  if (b.userGrounding) labels.push('your copy', groundingTypeMeta(b.userGrounding.type).label);
+  return referentsFrom({ evidence, labels });
+}
 
 // What grounding a book actually has — the ASSESS block's grounding line.
 function bookGrounding(b, { webThesis = '' } = {}) {
@@ -676,10 +690,12 @@ export default function BookClub() {
       const { body: diveBody, items } = splitRetrieval(reply);
       // Cap at the STRUCTURE tier — the chapter title can hold [verified]/[reported]
       // while the analysis the model marked [inferred] stays inferred.
-      const body = capTierMarkers(diveBody, tier || 'inferred', { reportedSource: `${selectedBook.fullTitle || selectedBook.title}, Ch. ${ch.n}` });
+      // Level cap, then the referent check (strict: [reported: X] needs X supplied).
+      const capped = capTierMarkers(diveBody, tier || 'inferred', { reportedSource: `${selectedBook.fullTitle || selectedBook.title}, Ch. ${ch.n}` });
+      const { text: body, report: citations } = verifyCitations(capped, bookReferents(selectedBook));
       const chSubject = `${selectedBook.title} — ${ch.title}`;
       const assessment = buildAssessment({ subject: chSubject, gate: null, grounding: bookGrounding(selectedBook) });
-      const dive = { body, provider, lens, chapter: ch.title, n: ch.n, structureTier: tier, assessment, retrieval: { items, attempt: null }, createdAt: Date.now(), ...stampVersion('studyGuide') };
+      const dive = { body, citations, provider, lens, chapter: ch.title, n: ch.n, structureTier: tier, assessment, retrieval: { items, attempt: null }, createdAt: Date.now(), ...stampVersion('studyGuide') };
       await persistChapterDives({ ...chapterDives, [bid]: { ...(chapterDives[bid] || {}), [key]: dive } });
       // Mark dived in progress.
       const cur = chapterState(chapterProgress[bid], ch, legacy) || {};
@@ -933,10 +949,11 @@ export default function BookClub() {
         // Grounding ceiling — verified only when the reader supplied a physical copy.
         tier: groundingTier({ userGrounding: ug, retrievedTOC: rtoc, hasContents: !!selectedBook.description }),
       };
+      let thesisEv = null;
       if (selectedBook.postCutoff) {
         setResult('Retrieving this book’s actual thesis from the web (published after the model’s cutoff)…');
         try {
-          let thesisEv = null;
+          thesisEv = null;
           grounding.webThesis = await callClaude({
             onSearch: (e) => { thesisEv = e; },
             system: 'You retrieve factual information about a specific book from current sources. Report only what is actually about THIS title — never substitute the author’s other books, even by the same author. If you cannot find THIS specific book, reply exactly NOT FOUND (do not answer from a similarly-titled or better-known book).',
@@ -979,7 +996,11 @@ export default function BookClub() {
       // supplied a copy from the book (grounding.tier === 'verified'); otherwise
       // cap at 'reported' (grounded) or 'inferred'. A model over-claims however
       // firmly the prompt forbids it — this rewrite is the guarantee.
-      const body = capTierMarkers(rawBody, grounding.tier, { reportedSource: grounding.fullTitle || selectedBook.title });
+      const capped = capTierMarkers(rawBody, grounding.tier, { reportedSource: grounding.fullTitle || selectedBook.title });
+      // The referent check — strict: every [reported: X] must name something that
+      // was supplied or retrieved; recall of the author's other work drops to
+      // [inferred] with its reason kept on the citations line.
+      const { text: body, report: citations } = verifyCitations(capped, bookReferents(selectedBook, { evidence: grounding.webThesis ? thesisEv : null }));
       setResult(body);
       setGuideCards(items.length);
       // Networked read-next; if the model returns nothing parseable, fall back to
@@ -998,7 +1019,7 @@ export default function BookClub() {
       // `ceiling` = the tier the grounding actually earned (generation already capped
       // the body to it); the render passes it to MD so only a reader-copy guide can
       // show a [verified] chip.
-      await persistGuide({ bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth: useDepth, provider, body, ceiling: grounding.tier, cards: 0, assessment, retrieval: { items, attempt: null }, readNext: recs, verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis), createdAt: Date.now(), ...stampVersion('studyGuide') });
+      await persistGuide({ bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth: useDepth, provider, body, citations, ceiling: grounding.tier, cards: 0, assessment, retrieval: { items, attempt: null }, readNext: recs, verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis), createdAt: Date.now(), ...stampVersion('studyGuide') });
       // Exposure only — no confidence. Confidence comes from the retrieval attempt.
       logConcept({ topic: selectedBook.title, source: selectedBook.title, module: 'books', refs: selectedBook.author ? [selectedBook.author] : [] });
       // Each framework the guide names becomes its own concept, sharing the book
@@ -1493,6 +1514,7 @@ export default function BookClub() {
                                       <div>
                                         {dive.provider && <div className="bc-ch-provider"><ProviderTag provider={dive.provider} /> <TestStateChip hasItems={!!dive.retrieval?.items?.length} attempt={dive.retrieval?.attempt} /></div>}
                                         {dive.assessment && <AssessBlock assessment={dive.assessment} />}
+                                        <CitationLine report={dive.citations} />
                                         <ReadAloud text={dive.body} id={`chdive:${bid}:${key}`} title={e.title} />
                                         <MD text={dive.body} color="var(--accent-text)" maxTier={dive.structureTier || 'reported'} />
                                         {dive.retrieval?.items?.length > 0 && (
@@ -1645,6 +1667,7 @@ export default function BookClub() {
                       </div>
                     </div>
                     {isGuide && !loading && savedGuide?.assessment && <AssessBlock assessment={savedGuide.assessment} />}
+                    {isGuide && !loading && <CitationLine report={savedGuide?.citations} />}
                     {!loading && <ReadAloud text={result} id={`guide:${selectedBook.id}:${isGuide ? (savedGuide?.createdAt || 'live') : mode}`} title={selectedBook.title} />}
                     {isGuide
                       ? <ArtifactSections text={result} color="var(--accent-text)" isMobile={isMobile} isDesktop={isDesktop} maxTier={savedGuide?.ceiling || 'reported'} />

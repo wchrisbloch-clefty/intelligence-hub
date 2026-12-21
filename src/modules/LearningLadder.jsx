@@ -7,7 +7,7 @@ import { isStale, versionLabel } from '../lib/promptVersion.js';
 import useChatThread from '../hooks/useChatThread.js';
 import { recordQuizResult } from '../lib/reviews.js';
 import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, recordAttempt, quizResultsToGrades, structurePrompt } from '../lib/protocol.js';
-import { ProtocolGate, AssessBlock, buildAssessment } from './shared/Protocol.jsx';
+import { ProtocolGate, AssessBlock, buildAssessment, CitationLine } from './shared/Protocol.jsx';
 import { DEPTH_LABELS } from '../lib/rigor.js';
 import MD from './shared/MD.jsx';
 import QuizMode from './shared/QuizMode.jsx';
@@ -230,6 +230,8 @@ function LadderSession({ topic, goalLabel, mod, grounding, onQuiz, onBack }) {
       cached: SYSTEM_LEARNING,
       dynamic: `\n\nLEARNING LADDER — SCOPED SESSION\nSubject: "${topic}"\nGoal: ${goalLabel || 'mastery'}\nModule: "${mod.title}"\nObjectives:\n${(mod.objectives || []).map(o => `- ${o}`).join('\n')}\n\nTeach ONLY toward these objectives: concept → analogy → example from the subject itself → check for understanding. Stay on this rung; don't jump ahead. When CB seems ready, tell him to take the module quiz.${grounding ? `\n\n${groundingPrompt(grounding)}` : ''}\n\n${structurePrompt('surface', { scope: 'tiers' })}`,
     },
+    // Citation check: the ladder's grounding sources are all this session was given.
+    cite: { sources: grounding?.sources || [], labels: [] },
   }), [topic, goalLabel, mod, grounding]);
 
   const { messages, input, setInput, loading, streamText, send } = useChatThread({ buildRequest });
@@ -255,6 +257,7 @@ function LadderSession({ topic, goalLabel, mod, grounding, onQuiz, onBack }) {
             ) : (
               <div className="ll-abub">
                 <MD text={msg.content} color="var(--accent-text)" />
+                <CitationLine report={msg.citations} />
               </div>
             )}
           </div>

@@ -7,9 +7,9 @@ import { logConcept } from '../lib/graph.js';
 import { readLocal, writeThrough, hydrate } from '../lib/storage.js';
 import { getFeed, relTime } from '../lib/adapters.js';
 import { matchItems } from '../lib/topics.js';
-import { TIER_INSTRUCTION, DEPTHS, capTierMarkers } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, DEPTHS, capTierMarkers, verifyCitations, referentsFrom } from '../lib/rigor.js';
 import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, structurePrompt, retrievalInstruction, splitRetrieval } from '../lib/protocol.js';
-import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment, CitationLine } from './shared/Protocol.jsx';
 import { SectionSkeleton, SectionError } from './shared/SectionState.jsx';
 import { SYSTEM_BASE } from '../constants.js';
 
@@ -44,6 +44,8 @@ function ResearchBoard() {
   const [cardErr, setCardErr] = useState({}); // id -> error message
   const [analyzingId, setAnalyzingId] = useState(null);
   const [cardAnalysis, setCardAnalysis] = useState({}); // id -> analysis text
+  const [cardCites, setCardCites] = useState({});       // id -> citation report
+  const [synCites, setSynCites] = useState(null);
 
   const persist = (updated) => { setCards(updated); saveBoard(updated); };
 
@@ -73,7 +75,10 @@ function ResearchBoard() {
         messages: [{ role: 'user', content: prompt }],
         maxTokens: 700,
       });
-      setCardAnalysis(prev => ({ ...prev, [card.id]: capTierMarkers(reply, 'reported') }));
+      // Referent check: the only material this call was given is the card itself.
+      const { text, report } = verifyCitations(capTierMarkers(reply, 'reported'), referentsFrom({ sources: card.type === 'url' ? [{ url: card.content }] : [], labels: [card.content] }));
+      setCardAnalysis(prev => ({ ...prev, [card.id]: text }));
+      setCardCites(prev => ({ ...prev, [card.id]: report }));
     } catch (e) {
       setCardErr(prev => ({ ...prev, [card.id]: e?.message || 'Analysis failed.' }));
     }
@@ -105,7 +110,9 @@ function ResearchBoard() {
         messages: [{ role: 'user', content: `Synthesize my research board into a comprehensive intelligence brief:\n\n${grouped}` }],
         maxTokens: 1000,
       });
-      setSynthesis(capTierMarkers(r, 'reported'));
+      // Referent check: the board's own cards are everything this synthesis was given.
+      const { text, report } = verifyCitations(capTierMarkers(r, 'reported'), referentsFrom({ sources: cards.filter((c) => c.type === 'url').map((c) => ({ url: c.content })), labels: cards.map((c) => c.content) }));
+      setSynthesis(text); setSynCites(report);
     } catch (e) { setSynErr(e?.message || 'The AI providers were unavailable.'); }
     setSynLoading(false);
   };
@@ -135,6 +142,7 @@ function ResearchBoard() {
         <div className="rh-synth">
           <div className="rh-kicker">Board Synthesis</div>
           <MD text={synthesis} color="var(--accent-text)" />
+          <CitationLine report={synCites} />
           <button type="button" className="rh-link tap" onClick={() => setSynthesis('')}>Clear</button>
         </div>
       )}
@@ -162,6 +170,7 @@ function ResearchBoard() {
                     {cardAnalysis[card.id] && (
                       <div className="rh-bcard-ai">
                         <MD text={cardAnalysis[card.id]} color="var(--accent-text)" />
+                        <CitationLine report={cardCites[card.id]} />
                       </div>
                     )}
                     {analyzingId === card.id && (
@@ -323,8 +332,12 @@ export default function ResearchHub() {
         cached: SYSTEM_BASE,
         dynamic: "\n\nMODE: TRUTH & RESEARCH HUB\nYour job: cut through narrative, surface signal, flag bias, give CB the contrarian insight most people miss. Prioritize analytical depth and objectivity over forced connections. End every response with: (1) Truth Score (1-10, how confident you are in this), (2) Bias Flags (sources or narratives to be skeptical of), (3) Decisive Bet (what CB should do with this information). Be rigorous." + `\n\n${proto}`,
       };
-      const reply = await callClaude({ system, messages: newMsgs.map(m => ({ role: m.role, content: m.content })), searchEnabled, onToken: (t) => setStream(s => s + t) });
-      const assistantMsg = { role: 'assistant', content: capTierMarkers(reply, 'reported') }; // Step 0 level cap
+      let evidence = null;
+      const reply = await callClaude({ system, messages: newMsgs.map(m => ({ role: m.role, content: m.content })), searchEnabled, onToken: (t) => setStream(s => s + t), onSearch: (e) => { evidence = e; } });
+      // Step 0 level cap + the referent check against this reply's search results
+      // and the thread's grounding sources.
+      const { text: checked, report: citations } = verifyCitations(capTierMarkers(reply, 'reported'), referentsFrom({ evidence, sources: th?.grounding?.sources || [] }));
+      const assistantMsg = { role: 'assistant', content: checked, citations };
       const finalMsgs = [...newMsgs, assistantMsg];
       setMessages(finalMsgs);
       const updatedThreads = threads.map(t => t.id === threadId ? { ...t, messages: finalMsgs } : t);
@@ -584,6 +597,7 @@ export default function ResearchHub() {
               <div className="rh-bubble-ai">
                 <div className="rh-kicker">Research · Truth-First Analysis</div>
                 <MD text={msg.content} color="var(--accent-text)" />
+                <CitationLine report={msg.citations} />
               </div>
             )}
           </div>

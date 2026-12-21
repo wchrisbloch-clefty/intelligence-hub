@@ -18,9 +18,9 @@ import Icon from './shared/Icon.jsx';
 import ProviderTag from './shared/ProviderTag.jsx';
 import DiagramBlock from './shared/DiagramBlock.jsx';
 import QuizMode from './shared/QuizMode.jsx';
-import { TIER_INSTRUCTION, DEPTHS, capTierMarkers } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, DEPTHS, capTierMarkers, verifyCitations, referentsFrom } from '../lib/rigor.js';
 import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, structurePrompt, retrievalInstruction, splitRetrieval, recordAttempt, quizResultsToGrades } from '../lib/protocol.js';
-import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment, CitationLine } from './shared/Protocol.jsx';
 import { SectionSkeleton, SectionError, SectionEmpty } from './shared/SectionState.jsx';
 import { Btn, Input, Textarea, Label, Card, Badge, BottomSheet } from './shared/Common.jsx';
 import './learning-center.css';
@@ -113,6 +113,14 @@ export default function LearningCenter() {
     return [groundingPrompt(p.grounding), inv, structurePrompt(p.depth)].filter(Boolean).join('\n\n');
   };
 
+  // The citation check (strict): what a reply may cite is what was retrieved
+  // (this reply's web_search results, the session's grounding sources) or what
+  // the user put in front of it (the reading, video, captured page, files).
+  const checkReply = (reply, evidence, ctx = context) => {
+    const labels = [ctx?.title, ctx?.author, ctx?.book?.title, ctx?.book?.author, ctx?.channel, ctx?.url, ...(ctx?.files || []).map((f) => f.name)];
+    return verifyCitations(capTierMarkers(reply, 'reported'), referentsFrom({ evidence, sources: proto?.grounding?.sources || [], labels }));
+  };
+
   const send = async (text, attachments = []) => {
     if ((!text.trim() && attachments.length === 0) || loading) return;
     const userMsg = { role: 'user', content: text, attachments };
@@ -139,10 +147,11 @@ export default function LearningCenter() {
       const sfx = protoSuffix();
       // Deep/Expert reading depth grounds itself in live sources — auto-enable web.
       const useWeb = searchEnabled || (entryMode === 'reading' && depthNeedsWeb(depthLevel));
-      let provider = '';
-      const reply = await callClaude({ system: sfx ? `${system}\n\n${sfx}` : system, messages: apiMessages, searchEnabled: useWeb, job: useWeb ? 'web' : 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
-      // Step 0 — level cap on the stored reply (no primary text is ever retrieved here).
-      setMessages(prev => [...prev, { role: 'assistant', content: capTierMarkers(reply, 'reported'), provider }]);
+      let provider = ''; let evidence = null;
+      const reply = await callClaude({ system: sfx ? `${system}\n\n${sfx}` : system, messages: apiMessages, searchEnabled: useWeb, job: useWeb ? 'web' : 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; }, onSearch: (e) => { evidence = e; } });
+      // Step 0 level cap + the referent check, on the stored reply.
+      const { text: checked, report: citations } = checkReply(reply, evidence);
+      setMessages(prev => [...prev, { role: 'assistant', content: checked, citations, provider }]);
     } catch (e) {
       lastFailRef.current = { kind: 'send', history: newHistory };
       setSessionErr(e?.authExpired ? 'Auth expired — re-enter your code to continue.' : (e?.message || 'AI request failed.'));
@@ -202,7 +211,8 @@ export default function LearningCenter() {
       let provider = '';
       const sfx = protoSuffix(p);
       const reply = await callClaude({ system: sfx ? `${system}\n\n${sfx}` : system, messages: [{ role: 'user', content: opener }], job: 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
-      setMessages([{ role: 'assistant', content: capTierMarkers(reply, 'reported'), provider }]);
+      const { text: checked, report: citations } = checkReply(reply, null, ctx);
+      setMessages([{ role: 'assistant', content: checked, citations, provider }]);
     } catch (e) {
       lastFailRef.current = { kind: 'open', args: [eMode, sMode, ctx, cType, goal, depth, progress, p] };
       setSessionErr(e?.message || 'The AI providers were unavailable.');
@@ -720,6 +730,7 @@ export default function LearningCenter() {
                     <ProviderTag provider={msg.provider} />
                   </div>
                   <MD text={msg.content} color={accentColor} />
+                  <CitationLine report={msg.citations} />
                   {msg.content.length > 220 && (
                     <DiagramBlock content={msg.content} hint="Diagram the structure of this explanation." label="Visualize" compact />
                   )}

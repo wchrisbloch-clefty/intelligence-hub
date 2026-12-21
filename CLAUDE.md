@@ -105,16 +105,28 @@ deployed on Vercel. Single user (CB).
   `[inferred]`), and ground-book (catalog/publisher text checked by identity +
   `FURNITURE`). **Still UNCHECKED:** the streaming web replies — DeepDive passes,
   LearningCenter with Web ON / deep-expert reading, ResearchHub threads with Web
-  ON, anything via `useChatThread` with `searchEnabled` — whose inline `[n]`
-  citations and SOURCES lists are whatever the model wrote (`extractSources`
-  parses text, not evidence).
-- **The tier system verifies claim SHAPE, not claim TRUTH.** `capTierMarkers`
-  checks a marker's LEVEL against the surface's ceiling; it has never checked its
-  REFERENT — that the source a `[reported: X]` or an `[n]` names was actually
-  retrieved. Until a tier's referent is checked against evidence (`onSearch`
-  results), `capTierMarkers` is a formatter, not an enforcement. The pattern to
-  date: surfaces that COULDN'T retrieve told the truth (all-`[inferred]`);
-  surfaces that CAN retrieve don't check their citations.
+  ON, anything via `useChatThread` with `searchEnabled` — were checked only for
+  "did search return anything"; their inline `[n]` citations and SOURCES lists
+  are now checked per citation by `verifyCitations` (below).
+- **The tier system verified claim SHAPE, not claim TRUTH — until the citation
+  check.** `capTierMarkers` checks a marker's LEVEL; on its own it is a formatter,
+  not an enforcement. `verifyCitations(text, referents)` (`rigor.js`) checks the
+  REFERENT: every `[reported: X]` and every `[n]` must point at something actually
+  retrieved or supplied — `onSearch` evidence (results + the API's own
+  `citations_delta` span citations), `groundSubject` sources, or non-web grounding
+  the surface really gave the model (catalog record, publisher description, TOC
+  source, the reader's copy, a pasted transcript, the board's cards). **STRICT
+  rule (CB's decision):** a referent not in the evidence is model recall → the
+  badge drops to `[inferred]`, no fourth tier, and the REASON ("model recall of X,
+  not retrieved") is kept on the artifact's visible `CitationLine`. A bare
+  `[reported]` drops too. An unretrieved `[n]` is removed from the text and its
+  Sources entry marked "not retrieved". Wired on every surface that emits tiers:
+  BookClub guide + chapter dives (`bookReferents` — the author's OTHER books are
+  never referents; that was the founding bug), DeepDive passes, LearningCenter
+  replies, ResearchHub threads + card analysis + board synthesis, TEDHub,
+  PodcastHub, LearningLadder sessions (`useChatThread` `cite`), FieldManual's
+  Socratic drill. Signals carry no per-claim source field; with no search results
+  every signal is `[inferred]`. Fixtures: `scripts/protocol-fixtures.mjs`.
 - **A search call ALWAYS streams.** The `/api/chat` tools path is an SSE
   passthrough whatever `stream` says. Until AA, `callClaude({searchEnabled})`
   without `onToken` parsed that SSE as JSON and threw — every non-streaming web
@@ -529,7 +541,8 @@ nobody; now they feed a shared graph and a shared card deck.
   **The tier ceiling is enforced, not trusted.** The three tiers are strict:
   `verified` = traceable to **retrieved primary source text with a location**;
   `reported` = secondary (publisher description, the author's other work, public
-  talks); `inferred` = synthesis (see `rigor.js` `TIER_INSTRUCTION`). This surface
+  talks — **only when retrieved/supplied**; recall of them is `inferred` since
+  Batch AA); `inferred` = synthesis (see `rigor.js` `TIER_INSTRUCTION`). This surface
   **never retrieves primary text** — grounding is a publisher description and/or a
   web-thesis pass, both secondary — so **no framework may ever be `[verified]`
   here.** The model over-claimed `[verified]` anyway (four false badges while the
@@ -678,8 +691,12 @@ nobody; now they feed a shared graph and a shared card deck.
   **tier is source trust, never engagement** (same rule as WhatsHappening) — and
   the three tiers are **strictly defined**: `verified` = traceable to retrieved
   **primary source text with a location** (chapter/page/timestamp); `reported` =
-  secondary (publisher description, the author's other work, public talks —
-  named); `inferred` = synthesis. `[verified]`/`[reported: <src>]`/`[inferred]`
+  secondary material that was **RETRIEVED or SUPPLIED for this answer** (search
+  results, the publisher description / catalog record / TOC given to the model) —
+  named as it appears there; `inferred` = synthesis AND model recall, even of a
+  real named source (the author's other books, a talk). **Changed in Batch AA:**
+  "the author's other work" used to count as `reported` — which blessed the
+  founding Way of Excellence bug. `verifyCitations` enforces it. `[verified]`/`[reported: <src>]`/`[inferred]`
   render as `--tier-*` chips (via `MD.jsx` inline, or `<TierChip>` on non-MD
   surfaces). **Enforcement, not just instruction:** `capTierMarkers(text, maxTier,
   {reportedSource})` rewrites any marker that exceeds the ceiling a surface's
