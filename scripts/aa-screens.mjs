@@ -36,7 +36,17 @@ async function cannedChat(route) {
   else if (searching) text = /Zorblax/.test(user) ? 'NOT FOUND' : 'ANCHOR: Tactical empathy is understanding a counterpart’s feelings and mindset and saying them back (Chris Voss, Never Split the Difference — HarperBusiness, 2016; Harvard PON).\nTERRITORY: (a) labeling, mirroring, calibrated questions (b) Harvard principled negotiation vs. FBI hostage school (c) PON scholars vs. Voss on "splitting the difference" (d) 2024–26 AI negotiation agents adopt labeling.';
   else if (/Map a field/.test(sys)) text = '(a) uncertain adjacent concepts (b) no established schools found (c) uncertain (d) uncertain';
   else if (/self-assessment quiz/.test(user)) text = JSON.stringify(QUIZ);
-  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ text, provider: 'stub' }) });
+  if (!body.stream) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ text, provider: 'stub' }) });
+  // Search calls stream (the real /api/chat tools path is always SSE) and carry
+  // web_search evidence — results only when the stub "found" something.
+  const ev = [];
+  if (searching) {
+    ev.push({ type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 's1', name: 'web_search', input: {} } });
+    ev.push({ type: 'content_block_start', index: 1, content_block: { type: 'web_search_tool_result', tool_use_id: 's1', content: text === 'NOT FOUND' ? [] : [{ type: 'web_search_result', url: 'https://www.pon.harvard.edu/tactical-empathy', title: 'PON' }, { type: 'web_search_result', url: 'https://www.harpercollins.com/never-split', title: 'HarperCollins' }] } });
+  }
+  ev.push({ type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text } });
+  ev.push({ type: 'provider', provider: 'stub' });
+  return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ev.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') });
 }
 
 const browser = await chromium.launch();

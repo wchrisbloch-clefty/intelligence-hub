@@ -594,13 +594,20 @@ export default function BookClub() {
   const clearUserGrounding = () => patchBook({ userGrounding: null });
   // The web pass the retrieval chain uses — a callClaude wrapper. Takes (query,
   // system) so each batched query can carry the structured-output instruction.
-  const webPass = (q, system) => callClaude({
+  // Retrieval check: a reply only counts if web_search returned results; text
+  // produced with zero results is model recall and is reported as NOT FOUND.
+  const webPass = async (q, system) => {
+    let ev = null;
+    const t = await callClaude({
+    onSearch: (e) => { ev = e; },
     system: system || 'You extract a book’s chapter structure from current web sources. Return only the chapter titles in order, or exactly NOT FOUND.',
     // searchEnabled is what retrieves. Before Batch AA this ran job:'web' alone —
     // a Groq completion with no web access — and its output was stored as a
     // `reported` "retrieved" TOC. job:'web' is a routing label, not a capability.
     messages: [{ role: 'user', content: q }], job: 'web', searchEnabled: true, maxTokens: 700,
-  });
+    });
+    return ev?.results?.length ? t : 'NOT FOUND';
+  };
 
   // Batch AA / 0d: a TOC the OLD web pass produced is model recall stored as a
   // retrieval (a false [reported]). Drop it on load so the chain re-runs with
@@ -929,7 +936,9 @@ export default function BookClub() {
       if (selectedBook.postCutoff) {
         setResult('Retrieving this book’s actual thesis from the web (published after the model’s cutoff)…');
         try {
+          let thesisEv = null;
           grounding.webThesis = await callClaude({
+            onSearch: (e) => { thesisEv = e; },
             system: 'You retrieve factual information about a specific book from current sources. Report only what is actually about THIS title — never substitute the author’s other books, even by the same author. If you cannot find THIS specific book, reply exactly NOT FOUND (do not answer from a similarly-titled or better-known book).',
             // searchEnabled is what actually retrieves — `job:'web'` alone routes
             // to a model with no search tool, i.e. recall dressed as retrieval.
@@ -938,7 +947,8 @@ export default function BookClub() {
             job: 'web',
             maxTokens: 1200,
           });
-          if (/^\s*NOT FOUND/i.test(grounding.webThesis)) grounding.webThesis = '';
+          // Retrieval check: no search results → it's recall, not grounding.
+          if (/^\s*NOT FOUND/i.test(grounding.webThesis) || !thesisEv?.results?.length) grounding.webThesis = '';
         } catch { /* web pass is best-effort; description still grounds it */ }
         setResult('');
       }

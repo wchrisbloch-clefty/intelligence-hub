@@ -31,7 +31,12 @@ deployed on Vercel. Single user (CB).
   because timeouts are per-job: `timeoutFor('reason')` is 290s (just under the
   routes' `maxDuration: 300`), not the 15–55s the short jobs use. Health therefore
   reports each provider's `durationMs`, its `reasonTimeoutMs` budget, and
-  `budgetOkForReason` — never trust a green probe alone. `reason` (study
+  `budgetOkForReason` — never trust a green probe alone. **The same root cause
+  produced a false FAILURE in Batch AA (0c):** an 8-token probe made the
+  reasoning models (gpt-oss, Gemini 3.x) spend the whole budget on hidden
+  reasoning and return an empty HTTP 200 — Groq and Gemini read "failed" while
+  real calls worked. One rule, both directions: a probe that doesn't resemble
+  real work tells you nothing, green or red. `reason` (study
   guides/deep dives/recaps) leads with Claude for quality; the volume jobs
   (default/fast/web/contrast) lead with Groq for cost; Claude is the final
   fallback in every chain. Re-routing is a one-line edit in `JOB_ORDER`.
@@ -82,6 +87,47 @@ deployed on Vercel. Single user (CB).
   chapter dive built on them stale. Grok/Perplexity are in NO chain — adding
   their keys alone restores nothing (needs a `JOB_ORDER` entry + their own search
   params). `/api/health` publishes this as `jobCapabilities.web`.
+- **Any surface that can CLAIM retrieval needs a check that it actually
+  retrieved.** Model output presented as a retrieved source has now happened
+  three times through three different paths: the *Chip War* publisher block
+  (reviews parsed as a TOC), the *Coffee Bean for Kids* page (another book's
+  purchase page grounding ours), and BookClub's TOC web pass (model recall
+  stored as `source:'web'`). The lesson is not "fix that path"; it's that the
+  claim and the evidence must be checked against each other at the boundary
+  where the reply arrives. The check: `callClaude({ searchEnabled, onSearch })`
+  reports what web_search ACTUALLY returned (`{searches, results:[{url,title}],
+  errors}`, read from the `server_tool_use` / `web_search_tool_result` stream
+  events). A reply with zero results is recall — never `[reported]`, however
+  confidently it cites. **Checked:** `groundSubject` (QuizCenter, LearningCenter,
+  LearningLadder, ResearchHub, DeepDive anchors — "claims sources, retrieved
+  none" → `not-retrieved`, `[inferred]`), BookClub's post-cutoff thesis + TOC web
+  passes, TEDHub's pass, Blue Ocean signals (no results → every signal capped
+  `[inferred]`), and ground-book (catalog/publisher text checked by identity +
+  `FURNITURE`). **Still UNCHECKED:** the streaming web replies — DeepDive passes,
+  LearningCenter with Web ON / deep-expert reading, ResearchHub threads with Web
+  ON, anything via `useChatThread` with `searchEnabled` — whose inline `[n]`
+  citations and SOURCES lists are whatever the model wrote (`extractSources`
+  parses text, not evidence).
+- **The tier system verifies claim SHAPE, not claim TRUTH.** `capTierMarkers`
+  checks a marker's LEVEL against the surface's ceiling; it has never checked its
+  REFERENT — that the source a `[reported: X]` or an `[n]` names was actually
+  retrieved. Until a tier's referent is checked against evidence (`onSearch`
+  results), `capTierMarkers` is a formatter, not an enforcement. The pattern to
+  date: surfaces that COULDN'T retrieve told the truth (all-`[inferred]`);
+  surfaces that CAN retrieve don't check their citations.
+- **A search call ALWAYS streams.** The `/api/chat` tools path is an SSE
+  passthrough whatever `stream` says. Until AA, `callClaude({searchEnabled})`
+  without `onToken` parsed that SSE as JSON and threw — every non-streaming web
+  pass (signals, book thesis, TOC, TED) failed in production. `callClaude` now
+  streams whenever `searchEnabled` is set.
+- **"Retrieved nothing" and "could not retrieve" are DIFFERENT results — never
+  collapse them.** The stream bug survived because every caller's fallback caught
+  the parse error as "nothing found": a broken capability hid behind an
+  honest-looking empty result. Every retrieval path must report which one
+  happened — the way the provider chain already separates `unavailable` (could
+  not execute) from a 0-result miss. `groundSubject` keeps them apart (`failed`
+  vs `not-found` vs `not-retrieved`); a `catch` that returns the same value as a
+  genuine miss is a bug.
 - **`/api/health` rollup is DERIVED** (`rollupAI` in `api/_providers.js`): `ok`
   (every configured provider passed) / `degraded` (some failed, every chain still
   answers) / `failed` (a chain has no working provider). Missing key = not

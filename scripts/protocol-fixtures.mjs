@@ -52,17 +52,25 @@ check('pretest parser grades MC letters', P.parsePretest('```json\n{"questions":
 
 // ── Phase 2/3: real retrieval only via searchEnabled; NOT FOUND degrades ─────
 const asked = [];
-const foundAI = async (req) => { asked.push(req); return 'ANCHOR: Tactical empathy is understanding a counterpart\'s feelings and saying them back (Voss, Never Split the Difference — HarperBusiness).\nTERRITORY: (a) labeling, mirroring … (b) … (c) … (d) …'; };
+const RESULTS = [{ url: 'https://www.harpercollins.com/products/never-split-the-difference-chris-voss', title: 'Never Split the Difference' }, { url: 'https://www.pon.harvard.edu/daily/negotiation-skills-daily/tactical-empathy/', title: 'Tactical empathy — PON' }];
+const foundAI = async (req) => { asked.push(req); req.onSearch?.({ searches: 1, results: RESULTS, errors: [] }); return 'ANCHOR: Tactical empathy is understanding a counterpart\'s feelings and saying them back (Voss, Never Split the Difference — HarperBusiness).\nTERRITORY: (a) labeling, mirroring … (b) … (c) … (d) …'; };
 const g1 = await P.groundSubject({ subject: SUBJ, depth: 'deep', callAI: foundAI, force: true });
 check('web pass sends searchEnabled:true (real retrieval, not job:web recall)', asked[0]?.searchEnabled === true);
 check('found → tier reported + anchor + territory', g1.tier === 'reported' && /Voss/.test(g1.anchor) && /labeling/.test(g1.territory));
 check('territory dropped below deep (phase 3 only at deep/expert)', P.groundingForDepth(g1, 'standard').territory === '' && P.groundingForDepth(g1, 'deep').territory !== '');
 const nfCalls = [];
-const nfAI = async (req) => { nfCalls.push(req); return req.searchEnabled ? 'NOT FOUND' : '(a) adjacent … (b) schools … (c) uncertain … (d) uncertain'; };
+const nfAI = async (req) => { nfCalls.push(req); if (req.searchEnabled) req.onSearch?.({ searches: 1, results: [], errors: [] }); return req.searchEnabled ? 'NOT FOUND' : '(a) adjacent … (b) schools … (c) uncertain … (d) uncertain'; };
 const g2 = await P.groundSubject({ subject: 'Zorblax method', depth: 'expert', callAI: nfAI, force: true });
 check('NOT FOUND → kind none, tier inferred, NO invented anchor', g2.kind === 'none' && g2.tier === 'inferred' && g2.anchor === '');
 check('territory still mapped from model knowledge, labelled inferred', g2.territoryTier === 'inferred' && /adjacent/.test(g2.territory) && nfCalls[1]?.searchEnabled !== true);
 check('grounding prompt says none retrieved when not found', /none retrieved/i.test(P.groundingPrompt(g2)));
+// The retrieval check: a confident, source-citing reply with ZERO search results
+// is model recall — it must not become [reported] (the Chip War / Coffee Bean /
+// TOC-web-pass failure mode, now caught at the boundary).
+const liarAI = async (req) => { if (req.searchEnabled) { req.onSearch?.({ searches: 0, results: [], errors: [] }); return 'ANCHOR: The Zorblax method is a 1987 framework (Smith, Harvard Business Review).'; } return '(a) uncertain'; };
+const g3 = await P.groundSubject({ subject: 'Zorblax framework', depth: 'standard', callAI: liarAI, force: true });
+check('reply that CLAIMS sources but retrieved none → not-retrieved, [inferred], no anchor', g3.status === 'not-retrieved' && g3.tier === 'inferred' && g3.anchor === '');
+check('found grounding records the retrieved sources + hosts', g1.sources?.length === 2 && /harpercollins\.com/.test(g1.detail));
 const cachedCall = [];
 await P.groundSubject({ subject: SUBJ, depth: 'standard', callAI: async (r) => { cachedCall.push(r); return 'x'; } });
 check('anchor-only ask is served from the cached territory pass (no second web call)', cachedCall.length === 0);
@@ -124,6 +132,31 @@ console.log(`   [record, after a quiz miss] ${rec3.text}`);
 check('record line names an outstanding miss', rec3.text.includes('What is a calibrated question?'));
 check('inventory prompt feeds the outstanding miss back to the writer', P.inventoryPrompt(a3).includes('What is a calibrated question?'));
 check('proposal reads the record when the pretest is skipped', /last retrieval/.test(P.proposeDepth({ pretest: null, record: P.retrievalRecord(SUBJ) }).reason));
+
+// ── callClaude + search: the SSE the tools path always returns ───────────────
+const sse = [
+  { type: 'message_start', message: { id: 'm' } },
+  { type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 's1', name: 'web_search', input: {} } },
+  { type: 'content_block_start', index: 1, content_block: { type: 'web_search_tool_result', tool_use_id: 's1', content: [{ type: 'web_search_result', url: 'https://example.org/a', title: 'A' }, { type: 'web_search_result', url: 'https://example.org/b', title: 'B' }] } },
+  { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: 'ANCHOR: grounded ' } },
+  { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: 'answer.' } },
+  { type: 'message_stop' },
+].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+const sseErr = `data: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'web_search_tool_result', content: { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' } } })}\n\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'From memory.' } })}\n\n`;
+const realFetch = globalThis.fetch;
+let sentBody = null; let sseBody = sse;
+globalThis.fetch = async (url, init) => { if (String(url).includes('/api/chat')) { sentBody = JSON.parse(init.body); return new Response(sseBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }); } return realFetch(url, init); };
+const U = await load('/src/utils.js');
+let ev = null;
+const txt = await U.callClaude({ system: 's', messages: [{ role: 'user', content: 'q' }], searchEnabled: true, job: 'web', onSearch: (e) => { ev = e; } });
+check('non-streaming search call no longer throws on the SSE reply', txt === 'ANCHOR: grounded answer.');
+check('search call is sent as a stream with the web_search tool', sentBody.stream === true && sentBody.tools?.[0]?.name === 'web_search');
+check('evidence: 1 search, 2 result URLs', ev?.searches === 1 && ev.results.length === 2 && ev.results[0].url === 'https://example.org/a');
+sseBody = sseErr; ev = null;
+await U.callClaude({ system: 's', messages: [{ role: 'user', content: 'q' }], searchEnabled: true, onSearch: (e) => { ev = e; } });
+check('server-tool error (HTTP 200, error object) is reported, zero results', ev?.results.length === 0 && ev.errors[0] === 'max_uses_exceeded');
+globalThis.fetch = realFetch;
 
 // ── AA2: speakable ───────────────────────────────────────────────────────────
 const sp = SP.speakableSections('Intro [reported: Chip War].\n## Thesis\n**Bold** claim [inferred].\n| A | B |\n|---|---|\n| 1 | 2 |\n```mermaid\nflowchart TD\nA-->B\n```\n## Next\n- item [verified]');

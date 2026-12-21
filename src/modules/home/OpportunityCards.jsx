@@ -66,14 +66,19 @@ export default function OpportunityCards() {
     if (loading) return;
     setLoading(true); setErr('');
     try {
+      let ev = null;
       const raw = await callClaude({
+        onSearch: (e) => { ev = e; },
         system: SYSTEM_BASE,
         messages: [{ role: 'user', content: buildSignalPrompt(ctx.text, domains) }],
         // Market/current-condition claims need live grounding; TIER_INSTRUCTION
         // (in the prompt) then tiers each by what came back.
         job: 'web', searchEnabled: true, maxTokens: 1800,
       });
-      const signals = parseSignals(raw);
+      // Retrieval check: market claims are [reported] only if web_search actually
+      // returned results this run; otherwise every signal is capped at [inferred].
+      const retrieved = (ev?.results?.length || 0) > 0;
+      const signals = parseSignals(raw).map((sg) => (retrieved || sg.tier !== 'reported' ? sg : { ...sg, tier: 'inferred' }));
       if (!signals.length) { setErr('No signals came back — try again.'); setLoading(false); return; }
       const next = { signals, ...stampVersion('signals'), contextConcepts: ctx.conceptCount };
       setCache(next);
