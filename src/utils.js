@@ -369,6 +369,8 @@ Return ONLY valid JSON — no markdown fences, no preamble:
 // ─── CERTIFIED DEPTH ENGINE ────────────────────────────────────────────────
 // Depth controls real-world grounding, not verbosity. deep/expert turn on
 // web_search (pass searchEnabled to callClaude when depthNeedsWeb is true).
+// depthProtocol() is research BEHAVIOUR only (web, source count, inline cites).
+// The section skeleton is rigor.js DEPTH_SECTIONS — the single source (Batch AA).
 export const DEPTH_META = {
   surface:  { label: 'Surface',  web: false, heavy: false, blurb: 'Model knowledge, no web' },
   standard: { label: 'Standard', web: false, heavy: false, blurb: 'Concept + example' },
@@ -383,9 +385,9 @@ export function depthProtocol(depth) {
     case 'surface':
       return `DEPTH — SURFACE: Answer from your own knowledge. One core concept + one implication. No web search. Fast and cheap.`;
     case 'deep':
-      return `DEPTH — DEEP (web search ON): Use web_search to pull MULTIPLE independent sources. Prefer primary sources. Surface conflicting viewpoints where they exist. Cite inline as [n] and keep a running numbered source list. Explicitly distinguish what is established from what is contested.`;
+      return `DEPTH — DEEP (web search ON): Use web_search to pull MULTIPLE independent sources. Prefer primary sources. Surface conflicting viewpoints where they exist. Cite inline as [n]. Explicitly distinguish what is established from what is contested. (The closing sections are specified separately — follow that list.)`;
     case 'expert':
-      return `DEPTH — EXPERT / CERTIFIED (web search ON): Conduct multi-source research (aim for 8–15 independent sources). Prefer primary sources; name authorities, industry frameworks, and current data. Cite inline as [n] as you go.\n\nCERTIFIED = AUDITABLE, never credentialed — issue NO certificates. You MUST: (1) cite as you go, (2) end with a "SOURCES" list (each: title — who — why credible), and (3) end with a "CONFIDENCE / CONSENSUS SPLIT" separating established facts from contested or open debates, and state your overall confidence.`;
+      return `DEPTH — EXPERT / CERTIFIED (web search ON): Conduct multi-source research (aim for 8–15 independent sources). Prefer primary sources; name authorities, industry frameworks, and current data. Cite inline as [n] as you go.\n\nCERTIFIED = AUDITABLE, never credentialed — issue NO certificates. (Batch AA: the closing sections — Sources, Confidence / Consensus Split, and the rest — come from the shared depth skeleton specified separately; do not add a second copy.)`;
     case 'standard':
     default:
       return `DEPTH — STANDARD: Concept + one concrete example. Model knowledge is fine; sanity-check at most one fact. Keep it tight.`;

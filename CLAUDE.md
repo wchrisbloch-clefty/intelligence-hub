@@ -67,6 +67,57 @@ deployed on Vercel. Single user (CB).
   tokens. Eyebrow labels (uppercase + letter-spaced kickers) are the one thing
   allowed below 13px and are left as small literals.
 
+## Batch AA — health honesty, the learning protocol as a loop, voice
+
+- **`job:'web'` is a ROUTING LABEL, not a capability.** It selects a provider
+  order (`JOB_ORDER.web` = groq70 → gemini → claude) and NONE of those gets a
+  search tool through `callAI` — a `job:'web'` call is ordinary model recall.
+  Retrieval happens ONLY when the request carries the `web_search` tool:
+  client `callClaude({ searchEnabled: true })` → `api/chat.js` → Claude-only path.
+  Every "web pass" whose output is tiered `[reported]` MUST send `searchEnabled`.
+  Before AA, the BookClub post-cutoff thesis pass, BookClub's TOC web batch and
+  TEDHub's pass did not — model recall was stored as retrieval (a false
+  `[reported]`). Fixed; pre-AA web-sourced TOCs (no `retrievedTOC.searched`) are
+  swept on BookClub load and re-retrieved; `studyGuide` v11 marks every guide and
+  chapter dive built on them stale. Grok/Perplexity are in NO chain — adding
+  their keys alone restores nothing (needs a `JOB_ORDER` entry + their own search
+  params). `/api/health` publishes this as `jobCapabilities.web`.
+- **`/api/health` rollup is DERIVED** (`rollupAI` in `api/_providers.js`): `ok`
+  (every configured provider passed) / `degraded` (some failed, every chain still
+  answers) / `failed` (a chain has no working provider). Missing key = not
+  configured, never a failure. Per chain: `answeredBy`, `fallsPast`, and a
+  `costFlag` when a volume chain (fast/web/contrast/default) lands on Claude.
+  Top-level `ok` = storage round-trip AND no broken chain. It used to be Claude's
+  status alone ("configured/ok" while Groq and Gemini failed).
+- **The probe must resemble real work — in BOTH directions.** An 8-token "ping"
+  made reasoning models (gpt-oss on Groq, Gemini 3.x) spend the whole budget on
+  hidden reasoning → HTTP 200, empty content, `finish_reason: length` → a FALSE
+  failure. Probe is now `PROBE_TOKENS` (300, the smallest real call). A 200 with
+  no text reports `emptyDetail()` — finish reason, usage (incl. reasoning tokens)
+  and the raw upstream body — never "empty response body". Groq gpt-oss calls
+  send `reasoning_effort: 'low'` so a few-hundred-token call can't empty out.
+  `node scripts/health-fixtures.mjs` replays the 21 Dec production payload.
+- **The learning protocol** (`src/lib/protocol.js`, `shared/Protocol.jsx`) — one
+  module, composed by every generating surface, like rigor.js. ASSESS (3-question
+  pretest → proposed depth with override; visible inventory: grounding retrieved,
+  graph, and the **retrieval record**) → RESEARCH (`groundSubject`: searchEnabled,
+  NOT FOUND → `[inferred]`, cached 7 days on `aether_subject_grounding_v1`) → MAP
+  THE TERRITORY (deep/expert, scaffolding) → STRUCTURE (`DEPTH_SECTIONS` is the
+  ONLY section skeleton; `utils.depthProtocol` is research behaviour only) →
+  WRITE → TEST (every artifact emits retrieval items, attempted inline via
+  `RetrievalCheck`; an untested artifact reads "Unfinished") → SPACE
+  (`recordCardAttempt` schedules SM-2 by performance; `DueNow` on Home + Skills).
+  **The loop:** `recordAttempt` writes `aether_retrieval_v1`; `assess()` reads it
+  next visit (outstanding misses feed the prompt; a later recall clears a miss).
+  **Exposure logs carry NO confidence** — only `module:'retrieval'` observations
+  move Skills. Don't re-add a flat confidence on generation.
+  `node scripts/protocol-fixtures.mjs` runs the loop against the real modules.
+- **ReadAloud** (`shared/ReadAloud.jsx`, `lib/speakable.js`) — browser
+  speechSynthesis only (no vendor, no key, no function). Reads rendered meaning
+  (tier markers, mermaid, code stripped; tables spoken as rows), follows `## `
+  sections, remembers position on `aether_readaloud_v1`. iOS: first `speak()`
+  happens synchronously inside the tap; pause = cancel-and-remember.
+
 ## Batch Z-2 — the gates are now at zero (keep them there)
 
 - **Every module is on co-located CSS** (`<module>.css`, module-prefixed classes).

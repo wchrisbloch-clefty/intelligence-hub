@@ -168,7 +168,9 @@ export async function webTOCBatch(webPass, title, author, { publisher = '', deep
       if (!text || /^\s*NOT FOUND/i.test(text)) { attempts.push({ source: 'Web', detail: q.slice(0, 48), results: 0 }); return null; }
       const n = parseTOC(text).length;
       attempts.push({ source: 'Web', detail: q.slice(0, 48), results: n });
-      return isUsable(text) ? { toc: text, source: 'web', sourceLabel: dom ? `web (${dom})` : 'web (publisher / search)' } : null;
+      // `searched` marks a TOC from a REAL search pass (webPass sends searchEnabled);
+      // a web TOC without it predates Batch AA and was model recall (swept on load).
+      return isUsable(text) ? { toc: text, source: 'web', searched: true, sourceLabel: dom ? `web (${dom})` : 'web (publisher / search)' } : null;
     } catch (e) { attempts.push({ source: 'Web', detail: q.slice(0, 48), error: String(e?.message || e) }); return null; }
   }));
   return pickBest(settled);
@@ -199,7 +201,7 @@ export async function retrieveTOC({ title, author, webPass, publisher = '', deep
     // loc.gov is NOT retried client-side — that path needed the retired proxy chain.
     cands.push(await openLibraryTOC(title, author, attempts, deep ? { editions: 8, works: 3 } : { editions: 3, works: 2 }));
   }
-  // Web batch (job:'web' via /api/chat) stays client-side: one query light, full batch deep.
+  // Web batch (searchEnabled → web_search via /api/chat) stays client-side: one query light, full batch deep.
   if (!pickBest(cands.filter(Boolean)) || deep) cands.push(await webTOCBatch(webPass, title, author, { publisher, deep }, attempts));
   const best = pickBest(cands.filter(Boolean));
   // groundState keeps existence and contents SEPARATE (bookVerify.js tri-state):

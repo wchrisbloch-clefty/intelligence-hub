@@ -67,6 +67,22 @@ async function errDetail(r) {
   }
 }
 
+// A 200 with no text is NOT "empty" — it is an upstream answer we didn't read.
+// Report what came back VERBATIM (finish reason, token usage incl. hidden
+// reasoning tokens, and the raw body, truncated) so the cause is visible. The
+// last time this was collapsed to "empty response body" it hid the real cause:
+// reasoning models (gpt-oss, Gemini 3.x) spend a tiny max_tokens on hidden
+// reasoning and return HTTP 200 with no content and finish_reason "length".
+export function emptyDetail(d, { finish, usage } = {}) {
+  const parts = ['HTTP 200 but no text'];
+  if (finish) parts.push(`finish_reason=${finish}`);
+  if (usage) parts.push(`usage=${JSON.stringify(usage)}`);
+  let raw = '';
+  try { raw = JSON.stringify(d); } catch { raw = String(d); }
+  parts.push(`upstream=${raw.slice(0, 600)}`);
+  return parts.join(' · ');
+}
+
 // ── message/system normalization ─────────────────────────────────────────────
 // chat.js `system` may be a string or { cached, dynamic }; `messages` are
 // Anthropic-shaped (content is a string or an array of blocks). Non-Anthropic
@@ -127,6 +143,11 @@ async function openaiChat({ url, key, model, provider, system, messages, maxToke
         messages: toOpenAIMessages(system, messages),
         max_tokens: capFor(provider, maxTokens),
         temperature: 0.3,
+        // gpt-oss is a reasoning model and reasoning tokens count against
+        // max_tokens; Groq's default ("medium") can consume a few-hundred-token
+        // budget entirely and return an empty 200. Low effort for the volume
+        // jobs these models serve (Groq docs: /docs/reasoning).
+        ...(/gpt-oss/.test(model) ? { reasoning_effort: 'low' } : {}),
       }),
       signal: AbortSignal.timeout(budget),
     });
@@ -135,7 +156,7 @@ async function openaiChat({ url, key, model, provider, system, messages, maxToke
     const text = d?.choices?.[0]?.message?.content?.trim();
     return text
       ? { ok: true, text, provider, model, timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
-      : { ok: false, provider, status: r.status, detail: 'empty response body', timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
+      : { ok: false, provider, status: r.status, detail: emptyDetail(d, { finish: d?.choices?.[0]?.finish_reason, usage: d?.usage }), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   } catch (e) {
     return { ok: false, provider, status: null, detail: `network/timeout (${e?.name || 'error'}: ${e?.message || ''})`.trim(), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   }
@@ -171,7 +192,7 @@ async function gemini({ system, messages, maxTokens, timeout }) {
     const text = d?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('').trim();
     return text
       ? { ok: true, text, provider: 'Gemini', model, timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
-      : { ok: false, provider: 'Gemini', status: r.status, detail: 'empty response body', timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
+      : { ok: false, provider: 'Gemini', status: r.status, detail: emptyDetail(d, { finish: d?.candidates?.[0]?.finishReason || d?.promptFeedback?.blockReason, usage: d?.usageMetadata }), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   } catch (e) {
     return { ok: false, provider: 'Gemini', status: null, detail: `network/timeout (${e?.name || 'error'}: ${e?.message || ''})`.trim(), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   }
@@ -203,7 +224,7 @@ async function claude({ system, messages, maxTokens, timeout }) {
     const text = (d?.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
     return text
       ? { ok: true, text, provider: 'Claude', model: CLAUDE_MODEL, timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
-      : { ok: false, provider: 'Claude', status: r.status, detail: 'empty response body', timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
+      : { ok: false, provider: 'Claude', status: r.status, detail: emptyDetail(d, { finish: d?.stop_reason, usage: d?.usage }), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   } catch (e) {
     return { ok: false, provider: 'Claude', status: null, detail: `network/timeout (${e?.name || 'error'}: ${e?.message || ''})`.trim(), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   }
@@ -264,6 +285,16 @@ export const JOB_ORDER = {
   default:  ['groq70', 'gemini', 'claude'],           // regular chat
 };
 
+// `web` is a ROUTING LABEL, not a capability. None of the providers above gets a
+// search tool through callAI — a job:'web' completion is ordinary model recall.
+// Retrieval happens ONLY when a request carries the web_search tool
+// (client: callClaude({ searchEnabled:true }) → api/chat.js → Claude-only path).
+// Grok and Perplexity are not in any chain; adding their keys alone changes
+// nothing — they would need a JOB_ORDER entry AND their own search parameters.
+export const JOB_CAPABILITIES = {
+  web: 'routing label only — no provider in this chain retrieves; real retrieval requires searchEnabled (web_search tool → Claude)',
+};
+
 export function jobOrder(job) {
   return JOB_ORDER[job] || JOB_ORDER.default;
 }
@@ -315,6 +346,53 @@ export function configuredProviders() {
   return Object.entries(KEY_MAP).filter(([, env]) => process.env[env]).map(([name]) => name);
 }
 
+export const PROBE_TOKENS = 300;
+
+// Which health entry backs each chain key.
+const CHAIN_PROVIDER = { groq70: 'Groq', groq8: 'Groq', gemini: 'Gemini', grok: 'Grok', perplexity: 'Perplexity', claude: 'Claude' };
+const VOLUME_JOBS = new Set(['fast', 'web', 'contrast', 'default']);
+
+// The AI rollup, DERIVED from the per-provider results (never a summary of one
+// provider). Missing key = "not configured", not a failure; a configured
+// provider that fails MUST move the rollup.
+//   ok       — every configured provider passed
+//   degraded — some configured provider failed, but every chain still has one that works
+//   failed   — at least one chain has no working provider
+// Per chain: which provider will actually answer, which ones it falls past, and
+// a cost flag when a volume chain ends up on Claude (~25x Groq per call).
+export function rollupAI(providers, order = JOB_ORDER) {
+  const st = (name) => {
+    const p = providers?.[name];
+    if (!p || p === 'missing' || p.key === 'missing') return 'not-configured';
+    if (p === 'configured') return 'unknown';           // ?deep=0 — no live test
+    return p.test === 'ok' ? 'ok' : 'failed';
+  };
+  const configured = Object.keys(providers || {}).filter((n) => st(n) !== 'not-configured');
+  const failedProviders = configured.filter((n) => st(n) === 'failed');
+  const chains = {};
+  for (const [job, keys] of Object.entries(order)) {
+    const path = keys.map((k) => ({ key: k, provider: CHAIN_PROVIDER[k], status: st(CHAIN_PROVIDER[k]) }));
+    const first = path.find((x) => x.status === 'ok' || x.status === 'unknown');
+    const skipped = first ? path.slice(0, path.indexOf(first)).filter((x) => x.status === 'failed').map((x) => x.key) : path.filter((x) => x.status === 'failed').map((x) => x.key);
+    chains[job] = {
+      intact: !!first,
+      answeredBy: first ? first.key : null,
+      fallsPast: skipped,
+      ...(first && first.provider === 'Claude' && VOLUME_JOBS.has(job) && skipped.length ? { costFlag: `volume job "${job}" lands on Claude because ${skipped.join(', ')} failed — works, costs ~25x more per call` } : {}),
+    };
+  }
+  const broken = Object.entries(chains).filter(([, c]) => !c.intact).map(([j]) => j);
+  const status = broken.length ? 'failed' : failedProviders.length ? 'degraded' : 'ok';
+  return {
+    status,
+    intactChains: Object.entries(chains).filter(([, c]) => c.intact).map(([j]) => j),
+    brokenChains: broken,
+    failedProviders,
+    notConfigured: Object.keys(providers || {}).filter((n) => st(n) === 'not-configured'),
+    chains,
+  };
+}
+
 // One representative provider fn per key name, for live health probes.
 const HEALTH_FN = { Groq: groq70, Gemini: gemini, Grok: grok, Perplexity: perplexity, Claude: claude };
 
@@ -343,12 +421,16 @@ export async function testAllProviders() {
     const base = { envVar, reasonTimeoutMs: reasonBudget, budgetOkForReason };
     if (!process.env[envVar]) return [name, { key: 'missing', test: 'skipped', ...base }];
     const fn = HEALTH_FN[name];
+    // The probe must resemble real work. An 8-token "ping" produced FALSE
+    // failures on reasoning models (gpt-oss, Gemini 3.x): their hidden reasoning
+    // ate all 8 tokens → HTTP 200, empty content, finish_reason "length". 300 is
+    // the smallest budget any real call in the app uses.
     const r = await withTimeout(
-      fn({ system: '', messages: [{ role: 'user', content: 'ping' }], maxTokens: 8, timeout: 10000 }),
-      10000,
-      { ok: false, status: null, detail: 'health probe timed out (10s)', durationMs: 10000 },
+      fn({ system: '', messages: [{ role: 'user', content: 'Reply with exactly one word: ok' }], maxTokens: PROBE_TOKENS, timeout: 15000 }),
+      15000,
+      { ok: false, status: null, detail: 'health probe timed out (15s)', durationMs: 15000 },
     );
-    if (r && r.text) return [name, { key: 'configured', test: 'ok', model: r.model, durationMs: r.durationMs ?? null, ...base }];
+    if (r && r.text) return [name, { key: 'configured', test: 'ok', model: r.model, probeTokens: PROBE_TOKENS, durationMs: r.durationMs ?? null, ...base }];
     return [name, { key: 'configured', test: 'failed', status: (r && r.status) || null, detail: (r && r.detail) || 'unknown', durationMs: (r && r.durationMs) ?? null, ...base }];
   }));
   return Object.fromEntries(entries);

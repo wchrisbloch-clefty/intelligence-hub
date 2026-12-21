@@ -596,8 +596,25 @@ export default function BookClub() {
   // system) so each batched query can carry the structured-output instruction.
   const webPass = (q, system) => callClaude({
     system: system || 'You extract a book’s chapter structure from current web sources. Return only the chapter titles in order, or exactly NOT FOUND.',
-    messages: [{ role: 'user', content: q }], job: 'web', maxTokens: 700,
+    // searchEnabled is what retrieves. Before Batch AA this ran job:'web' alone —
+    // a Groq completion with no web access — and its output was stored as a
+    // `reported` "retrieved" TOC. job:'web' is a routing label, not a capability.
+    messages: [{ role: 'user', content: q }], job: 'web', searchEnabled: true, maxTokens: 700,
   });
+
+  // Batch AA / 0d: a TOC the OLD web pass produced is model recall stored as a
+  // retrieval (a false [reported]). Drop it on load so the chain re-runs with
+  // real search; catalog/LoC/Open Library/user TOCs are untouched.
+  const fakeWebSwept = useRef(false);
+  useEffect(() => {
+    if (fakeWebSwept.current || !books.length) return;
+    const bad = books.filter((b) => b.retrievedTOC?.source === 'web' && !b.retrievedTOC?.searched);
+    fakeWebSwept.current = true;
+    if (!bad.length) return;
+    const ids = new Set(bad.map((b) => b.id));
+    persist(booksRef.current.map((b) => (ids.has(b.id) ? { ...b, retrievedTOC: null, retrievalState: undefined, retrievalAttempts: undefined } : b)));
+    console.info(`[BookClub] dropped ${bad.length} TOC(s) from the pre-AA web pass (no real retrieval): ${bad.map((b) => b.title).join(', ')}`);
+  }, [books.length]); // eslint-disable-line react-hooks/exhaustive-deps
   // Run the multi-source chain. `deep` (Search harder) widens Open Library to more
   // editions and fires the full web batch incl. the publisher domain. A hit caches
   // the TOC permanently; a miss records the state + the attempt log so retrieval
