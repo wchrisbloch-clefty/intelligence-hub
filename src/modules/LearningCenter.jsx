@@ -18,7 +18,9 @@ import Icon from './shared/Icon.jsx';
 import ProviderTag from './shared/ProviderTag.jsx';
 import DiagramBlock from './shared/DiagramBlock.jsx';
 import QuizMode from './shared/QuizMode.jsx';
-import { TIER_INSTRUCTION } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, DEPTHS } from '../lib/rigor.js';
+import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, structurePrompt, retrievalInstruction, splitRetrieval, recordAttempt, quizResultsToGrades } from '../lib/protocol.js';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
 import { SectionSkeleton, SectionError, SectionEmpty } from './shared/SectionState.jsx';
 import { Btn, Input, Textarea, Label, Card, Badge, BottomSheet } from './shared/Common.jsx';
 import './learning-center.css';
@@ -47,6 +49,11 @@ export default function LearningCenter() {
   const [contentType, setContentType] = useState('nonfiction');
   const [readerGoal, setReaderGoal] = useState('master');
   const [depthLevel, setDepthLevel] = useState('standard');
+  // Batch AA protocol state for the current session: the phase-1 gate, the
+  // grounding + assessment it produced, and the phase-6 retrieval check.
+  const [lcGate, setLcGate] = useState(null);       // { eMode, sMode, ctx, subject }
+  const [proto, setProto] = useState(null);         // { grounding, assessment, depth }
+  const [check, setCheck] = useState(null);         // { items, attempt } | { loading } | { error }
   const [readingProgress, setReadingProgress] = useState('start');
   const [customTitle, setCustomTitle] = useState('');
   const [customAuthor, setCustomAuthor] = useState('');
@@ -98,6 +105,14 @@ export default function LearningCenter() {
   // Explicit status of the session's generated replies (the primary artifact).
   const sessionStatus = loading ? 'loading' : sessionErr ? 'error' : messages.some(m => m.role === 'assistant') ? 'ready' : 'empty';
 
+  // Grounding (phase 2/3) + the learner inventory (the loop) + the depth's
+  // section skeleton (phase 4), appended to every reply in a gated session.
+  const protoSuffix = (p = proto) => {
+    if (!p) return '';
+    const inv = inventoryPrompt(assess({ subject: p.subject }));
+    return [groundingPrompt(p.grounding), inv, structurePrompt(p.depth)].filter(Boolean).join('\n\n');
+  };
+
   const send = async (text, attachments = []) => {
     if ((!text.trim() && attachments.length === 0) || loading) return;
     const userMsg = { role: 'user', content: text, attachments };
@@ -121,10 +136,11 @@ export default function LearningCenter() {
       const system = entryMode === 'reading'
         ? `${buildReadingSystem({ contentType, goal: readerGoal, depth: depthLevel, progress: readingProgress, content: context, graph })}\n\n${TIER_INSTRUCTION}`
         : buildSystem(entryMode, sessionMode, context, graph);
+      const sfx = protoSuffix();
       // Deep/Expert reading depth grounds itself in live sources — auto-enable web.
       const useWeb = searchEnabled || (entryMode === 'reading' && depthNeedsWeb(depthLevel));
       let provider = '';
-      const reply = await callClaude({ system, messages: apiMessages, searchEnabled: useWeb, job: useWeb ? 'web' : 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
+      const reply = await callClaude({ system: sfx ? `${system}\n\n${sfx}` : system, messages: apiMessages, searchEnabled: useWeb, job: useWeb ? 'web' : 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
       setMessages(prev => [...prev, { role: 'assistant', content: reply, provider }]);
     } catch (e) {
       lastFailRef.current = { kind: 'send', history: newHistory };
@@ -144,8 +160,9 @@ export default function LearningCenter() {
     send(text, uploadedFiles);
   };
 
-  const autoOpen = async (eMode, sMode, ctx, cType, goal, depth, progress) => {
-    setMessages([]);
+  const autoOpen = async (eMode, sMode, ctx, cType, goal, depth, progress, p = null) => {
+    setMessages([]); setCheck(null);
+    if (!p) setProto(null);
     setSessionStart(Date.now());
     setLoading(true);
     setStream('');
@@ -182,10 +199,11 @@ export default function LearningCenter() {
         ? buildReadingSystem({ contentType: cType, goal, depth, progress, content: ctx, graph })
         : buildSystem(eMode, sMode, ctx, graph);
       let provider = '';
-      const reply = await callClaude({ system, messages: [{ role: 'user', content: opener }], job: 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
+      const sfx = protoSuffix(p);
+      const reply = await callClaude({ system: sfx ? `${system}\n\n${sfx}` : system, messages: [{ role: 'user', content: opener }], job: 'reason', onToken: (t) => setStream(s => s + t), onProvider: (p) => { provider = p; } });
       setMessages([{ role: 'assistant', content: reply, provider }]);
     } catch (e) {
-      lastFailRef.current = { kind: 'open', args: [eMode, sMode, ctx, cType, goal, depth, progress] };
+      lastFailRef.current = { kind: 'open', args: [eMode, sMode, ctx, cType, goal, depth, progress, p] };
       setSessionErr(e?.message || 'The AI providers were unavailable.');
     }
     setStream('');
@@ -206,6 +224,30 @@ export default function LearningCenter() {
     setQuizLoading(false);
   };
 
+  // Phase 6 — "Test & finish": retrieval items drawn from THIS session's
+  // transcript, attempted inline. Until then the session reads as unfinished.
+  const buildCheck = async () => {
+    if (check?.loading) return;
+    setCheck({ loading: true });
+    try {
+      const transcript = messages.filter((m) => m.role === 'assistant').map((m) => m.content).join('\n\n').slice(-9000);
+      const reply = await callClaude({ system: 'You write retrieval-practice items from a study session. Output only what is asked.', messages: [{ role: 'user', content: `Study session on "${sessionTitle}":\n\n${transcript}\n\nWrite retrieval items covering what THIS session taught (not outside material).\n${retrievalInstruction(4)}` }], job: 'fast', maxTokens: 900 });
+      const { items } = splitRetrieval(reply.includes('---RETRIEVAL---') ? reply : `---RETRIEVAL---\n${reply}`);
+      setCheck(items.length ? { items, attempt: null } : { error: 'Could not write retrieval items from this session.' });
+    } catch (e) { setCheck({ error: e?.message || 'Retrieval items unavailable.' }); }
+  };
+
+  const openGate = (eMode, sMode, ctx, subject) => setLcGate({ eMode, sMode, ctx, subject });
+  const confirmGate = async (g) => {
+    const { eMode, sMode, ctx, subject } = lcGate; setLcGate(null);
+    setDepthLevel(g.depth);
+    setEntryMode(eMode); setScreen('session'); setMessages([]); setLoading(true);
+    const grounding = groundingForDepth(await g.groundingPromise, g.depth);
+    const p = { subject, grounding, depth: g.depth, assessment: buildAssessment({ subject, gate: g, grounding: groundingFrom(grounding) }) };
+    setProto(p);
+    autoOpen(eMode, sMode, ctx, contentType, readerGoal, g.depth, readingProgress, p);
+  };
+
   // Retry re-runs ONLY the failed call — the reply or the session opener.
   const retrySession = () => {
     const f = lastFailRef.current;
@@ -218,6 +260,8 @@ export default function LearningCenter() {
     const graded = results.filter(r => r.score !== null);
     const pct = graded.length ? Math.round((graded.filter(r => r.score > 0).length / graded.length) * 100) : 0;
     if (sessionTitle) recordQuizResult({ topicId: sessionTitle.toLowerCase().replace(/\s+/g, '_'), topicLabel: sessionTitle, results });
+    if (sessionTitle) recordAttempt({ subject: sessionTitle, surface: 'learn', artifactId: `learn:${sessionStart}`, results: quizResultsToGrades(results), source: sessionTitle })
+      .then((r) => { if (r.graph) setGraph(r.graph); if (r.attempt) setCheck((c) => ({ ...(c || {}), items: c?.items || [], attempt: r.attempt })); });
     setQuizMode(false);
     setQuizQuestions([]);
     setMessages(prev => [...prev, { role: 'assistant', content: `**Quiz Complete — ${pct}%**\n\n${pct >= 80 ? 'Strong. Core material internalized.' : pct >= 60 ? 'Solid foundation. Review what you missed.' : 'Early stages — this is data, not judgment. Run it again after another pass.'}\n\nWant to go deeper on anything you missed?` }]);
@@ -461,7 +505,7 @@ export default function LearningCenter() {
       </div>
 
       <button type="button" className="lc-btn tap" data-primary="" data-block="lg"
-        onClick={() => { setEntryMode('reading'); setScreen('session'); autoOpen('reading', sessionMode, context, contentType, readerGoal, depthLevel, readingProgress); }}>
+        onClick={() => openGate('reading', sessionMode, context, [context.title, context.author].filter(Boolean).join(' by ') || 'this reading')}>
         Start Session →
       </button>
     </div>
@@ -560,7 +604,7 @@ export default function LearningCenter() {
           <button type="button" key={s} className="lc-chip tap" data-muted="" onClick={() => setTopicInput(s)}>{s}</button>
         ))}
       </div>
-      <Btn color="var(--accent-text)" disabled={!topicInput.trim()} onClick={() => { setContext({ topic: topicInput }); setEntryMode('topic'); setScreen('session'); autoOpen('topic', sessionMode, { topic: topicInput }); }}>
+      <Btn color="var(--accent-text)" disabled={!topicInput.trim()} onClick={() => { setContext({ topic: topicInput }); openGate('topic', sessionMode, { topic: topicInput }, topicInput.trim()); }}>
         {sessionMode === 'socratic' ? 'Start Quiz →' : 'Build My Course →'}
       </Btn>
     </div>
@@ -604,6 +648,13 @@ export default function LearningCenter() {
     </div>
   );
 
+  if (lcGate) return (
+    <div className="lc-page" data-w="narrow">
+      <ProtocolGate subject={lcGate.subject} kind={lcGate.eMode === 'reading' ? 'work' : 'topic'} allowed={DEPTHS} fallback={depthLevel}
+        confirmLabel="Start session" onConfirm={confirmGate} onCancel={() => setLcGate(null)} />
+    </div>
+  );
+
   if (screen === 'session') {
     const sessionModeLabel = SESSION_MODES.find(m => m.id === sessionMode);
     const prompts = getQuickPrompts();
@@ -616,6 +667,7 @@ export default function LearningCenter() {
               <div className="lc-eyebrow">
                 <span className="lc-shead-kind"><Icon name={entryMode === 'reading' ? currentContentType.icon : sessionModeLabel?.icon} size={14} /> {entryMode === 'reading' ? currentContentType.label : sessionModeLabel?.label}</span>
                 {sessionTitle ? ` · ${sessionTitle.slice(0, isMobile ? 24 : 40)}${sessionTitle.length > (isMobile ? 24 : 40) ? '...' : ''}` : ''}
+                {' '}<TestStateChip hasItems={messages.some((m) => m.role === 'assistant')} attempt={check?.attempt} />
               </div>
               <div className="lc-tools">
                 {entryMode === 'reading' && (
@@ -626,7 +678,10 @@ export default function LearningCenter() {
                 <button type="button" className="lc-tag tap" aria-pressed={searchEnabled} onClick={() => setSearchEnabled(s => !s)}>
                   <Icon name="Search" size={13} /> Web {searchEnabled ? 'ON' : 'OFF'}
                 </button>
-                <button type="button" className="lc-tag tap" data-accent="" aria-busy={quizLoading || undefined} onClick={generateQuiz}>
+                <button type="button" className="lc-tag tap" data-accent="" aria-busy={check?.loading || undefined} onClick={buildCheck} disabled={!messages.some((m) => m.role === 'assistant')}>
+                  {check?.loading ? '...' : <><Icon name="ListChecks" size={13} /> Test &amp; finish</>}
+                </button>
+                <button type="button" className="lc-tag tap" aria-busy={quizLoading || undefined} onClick={generateQuiz}>
                   {quizLoading ? '...' : <><Icon name="Brain" size={13} /> Quiz</>}
                 </button>
                 {entryMode === 'reading' && (
@@ -638,12 +693,13 @@ export default function LearningCenter() {
             </div>
             <div className="lc-shead-actions">
               <button type="button" className="lc-shead-btn tap" data-accent="" onClick={() => setShowLogModal(true)}>Save session</button>
-              <button type="button" className="lc-shead-btn tap" onClick={() => { setScreen('home'); setContext({}); setMessages([]); setUploadedFiles([]); setQuizMode(false); setShowAnnotation(false); setSessionErr(''); setQuizErr(''); }}>← Learn</button>
+              <button type="button" className="lc-shead-btn tap" onClick={() => { setScreen('home'); setContext({}); setMessages([]); setUploadedFiles([]); setQuizMode(false); setShowAnnotation(false); setSessionErr(''); setQuizErr(''); setProto(null); setCheck(null); }}>← Learn</button>
             </div>
           </div>
         </div>
 
         <div className="lc-thread" data-status={sessionStatus}>
+          {proto?.assessment && <div className="lc-col" data-flush=""><AssessBlock assessment={proto.assessment} /></div>}
           {sessionStatus === 'empty' && messages.length === 0 && (
             <div className="lc-col" data-flush="">
               <SectionEmpty what="No session yet" how="Ask a question below — or use Summarize / Quiz me — to start this session." />
@@ -694,6 +750,13 @@ export default function LearningCenter() {
           {loading && !stream && (
             <div className="lc-col">
               <SectionSkeleton rows={messages.length ? 3 : 5} lead={!messages.length} label="response" />
+            </div>
+          )}
+          {check?.error && <div className="lc-col"><SectionError label="the self-test" onRetry={buildCheck} detail={check.error} /></div>}
+          {check?.items?.length > 0 && (
+            <div className="lc-col" data-flush="">
+              <RetrievalCheck items={check.items} subject={sessionTitle} surface="learn" artifactId={`learn:${sessionStart}`} source={sessionTitle}
+                attempt={check.attempt} onGraph={setGraph} onAttempt={(attempt) => setCheck((c) => ({ ...c, attempt }))} />
             </div>
           )}
           {sessionStatus === 'error' && (
@@ -759,7 +822,7 @@ export default function LearningCenter() {
           </div>
         </div>
 
-        {showLogModal && <LogSessionModal title={sessionTitle} color={accentColor} onLog={handleLogSession} onSkip={() => setShowLogModal(false)} />}
+        {showLogModal && <LogSessionModal title={sessionTitle} color={accentColor} initialConf={check?.attempt ? Math.max(1, Math.round(check.attempt.pct / 10)) : 7} onLog={handleLogSession} onSkip={() => setShowLogModal(false)} />}
       </div>
     );
   }
@@ -767,8 +830,8 @@ export default function LearningCenter() {
   return null;
 }
 
-function LogSessionModal({ title, onLog, onSkip, color }) {
-  const [conf, setConf] = useState(7);
+function LogSessionModal({ title, onLog, onSkip, color, initialConf = 7 }) {
+  const [conf, setConf] = useState(initialConf);
   const [notes, setNotes] = useState('');
   return (
     <BottomSheet title={`Save session — ${title}`} accent={color} onClose={onSkip}>

@@ -3,10 +3,8 @@ import { useApp } from '../App.jsx';
 import { callClaude, buildDeepDiveSystem, depthNeedsWeb, extractSources, uid, timeAgo, DEPTH_META } from '../utils.js';
 import { newDive, saveDive, addSection, loadIndex, hydrateIndex, loadDive, hydrateDive, removeDive, renameDive } from '../lib/deepdives.js';
 import { stampVersion, isStale, versionLabel } from '../lib/promptVersion.js';
-import { TIER_INSTRUCTION } from '../lib/rigor.js';
 import { USER_GROUNDING_TYPES, groundingTypeMeta } from '../lib/sourceGrounding.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
-import { gradeTopic } from '../lib/reviews.js';
 import { logConcept } from '../lib/graph.js';
 import AskChip from './shared/AskChip.jsx';
 import FollowButton from './shared/FollowButton.jsx';
@@ -18,12 +16,16 @@ import { GoingDeepBanner } from './shared/DepthControls.jsx';
 import { SectionSkeleton, SectionError, SectionEmpty } from './shared/SectionState.jsx';
 import MentalModelChip from './shared/MentalModelChip.jsx';
 import Icon from './shared/Icon.jsx';
+import ReadAloud from './shared/ReadAloud.jsx';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
+import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, retrievalInstruction, splitRetrieval, streamBody, structurePrompt } from '../lib/protocol.js';
 import './deep-dive.css';
 
 const DEPTHS = ['deep', 'expert']; // a dive is always a heavy, sourced tier
 
 export default function DeepDive() {
-  const { captureRoute, clearCapture, openStudio } = useApp();
+  const { captureRoute, clearCapture, openStudio, setGraph } = useApp();
+  const [gate, setGate] = useState(null); // phase 1: { topic, category }
   const [view, setView]   = useState('home'); // home | view
   const [index, setIndex] = useState(() => loadIndex());
   const [dive, setDive]   = useState(null);
@@ -69,24 +71,28 @@ export default function DeepDive() {
       // Inject any source material the user supplied that the model can't reach.
       const gm = userSrc?.text ? groundingTypeMeta(userSrc.type) : null;
       const groundBlock = gm ? `\n\nSOURCE MATERIAL THE USER SUPPLIED FROM THEIR OWN COPY (${gm.label} — first-hand, tier ${gm.tier}; ground your analysis in this and cite it):\n${userSrc.text}\n` : '';
+      // Protocol: grounding anchor + territory (phase 2/3), the learner inventory
+      // (reads the retrieval record — the loop), and retrieval items (phase 6).
+      const gp = groundingPrompt(targetDive.grounding);
+      const inv = inventoryPrompt(assess({ subject: targetDive.topic }));
       const text = await callClaude({
         system,
-        messages: [{ role: 'user', content: `${userMsg}${groundBlock}\n\n${TIER_INSTRUCTION}` }],
+        messages: [{ role: 'user', content: `${userMsg}${groundBlock}${gp ? `\n\n${gp}` : ''}${inv ? `\n\n${inv}` : ''}\n\n${structurePrompt(targetDive.depth)}\n\n${retrievalInstruction(4)}` }],
         searchEnabled: needsWeb,
         job: needsWeb ? 'web' : 'reason',
         maxTokens: 4096,
         onToken: (t) => setStream(s => s + t),
         onProvider: (p) => { provider = p; },
       });
-      const section = { id: uid(), title, kind, content: text, sources: extractSources(text), provider, createdAt: Date.now() };
+      const { body, items } = splitRetrieval(text);
+      const section = { id: uid(), title, kind, content: body, sources: extractSources(body), provider, retrieval: { items, attempt: null }, createdAt: Date.now() };
       // Stamp the prompt version so a dive built by an older prompt flags stale.
       const updated = addSection({ ...targetDive, ...stampVersion('deepDive') }, section);
       setDive(updated); refresh();
-      // Feed into spaced repetition so the dive resurfaces and compounds.
-      gradeTopic(`deepdive_${updated.id}`, 4, { topicLabel: updated.topic });
-      // Each pass records the dive topic as a concept, with any sources it
-      // pulled as refs — so a deep dive connects to everything on the subject.
-      logConcept({ topic: updated.topic, source: updated.topic, module: 'deepdive', confidence: 6, refs: (section.sources || []).map(s => s.url || s).filter(Boolean).slice(0, 6) });
+      // Spacing now comes from the pass's retrieval attempt (phase 6), not from a
+      // fake "recalled" grade on generation. Each pass still records the topic as
+      // a concept with its sources as refs — EXPOSURE, so no confidence.
+      logConcept({ topic: updated.topic, source: updated.topic, module: 'deepdive', refs: (section.sources || []).map(s => s.url || s).filter(Boolean).slice(0, 6) });
       return updated;
     } catch (e) {
       setError(`Research pass failed. ${e?.message || 'The AI providers were unavailable.'}`);
@@ -96,11 +102,27 @@ export default function DeepDive() {
     }
   };
 
-  const build = async () => {
+  // Phase 1: Build opens the pretest/inventory gate; its confirm creates the dive.
+  const build = () => {
     if (!topicInput.trim() || running) return;
-    const d = newDive({ topic: topicInput.trim(), category: catInput.trim(), depth });
-    saveDive(d); setDive(d); setView('view'); setTopicInput(''); setCatInput('');
+    setGate({ topic: topicInput.trim(), category: catInput.trim() });
+  };
+  const confirmBuild = async (g) => {
+    const { topic, category } = gate; setGate(null);
+    setDepth(g.depth);
+    const d0 = newDive({ topic, category, depth: g.depth });
+    saveDive(d0); setDive(d0); setView('view'); setTopicInput(''); setCatInput('');
+    setRunning(true); setStream('');
+    const raw = await g.groundingPromise;
+    const grounding = groundingForDepth(raw, g.depth);
+    const d = { ...d0, grounding, assessment: buildAssessment({ subject: topic, gate: g, grounding: groundingFrom(grounding) }) };
+    saveDive(d); setDive(d);
     await runPass(d, { userMsg: 'Produce the deep dive now, following the scaffold.', title: 'Overview', kind: 'overview' });
+  };
+  // Phase 6: persist a pass's retrieval attempt onto its section.
+  const saveAttempt = (sectionId, attempt) => {
+    const next = { ...dive, sections: dive.sections.map((x) => (x.id === sectionId ? { ...x, retrieval: { ...(x.retrieval || {}), attempt } } : x)) };
+    setDive(next); saveDive(next);
   };
 
   const open = async (id) => {
@@ -159,9 +181,13 @@ export default function DeepDive() {
             <SourceGrounding value={userSrc} onSave={setUserSrc} onClear={() => setUserSrc(null)} types={SRC_TYPES}
               label="I have source material for this — paste it" />
           </div>
-          <button type="button" onClick={build} disabled={!topicInput.trim() || running} className="btn btn-primary dd-build tap">
+          <button type="button" onClick={build} disabled={!topicInput.trim() || running || !!gate} className="btn btn-primary dd-build tap">
             <Icon name="Zap" aria-hidden="true" /> Build Deep Dive →
           </button>
+          {gate && (
+            <ProtocolGate subject={gate.topic} kind="research topic" allowed={DEPTHS} fallback={depth}
+              confirmLabel="Build deep dive" onConfirm={confirmBuild} onCancel={() => setGate(null)} />
+          )}
           <div className="dd-hint">Pulls live sources and cites as it goes — takes longer than a quick answer.</div>
         </div>
 
@@ -213,6 +239,8 @@ export default function DeepDive() {
         {isStale(dive, 'deepDive') && <span className="dd-stale">prompt updated → re-run a pass</span>}
       </div>
 
+      {dive.assessment && <AssessBlock assessment={dive.assessment} />}
+
       {running && <div ref={bottomRef}><GoingDeepBanner depth={dive.depth} /></div>}
 
       <div data-status={diveStatus}>
@@ -222,11 +250,17 @@ export default function DeepDive() {
           <div className="dd-pass-head">
             <div className="dd-pass-label">Pass {i + 1} · {s.title}</div>
             <ProviderTag provider={s.provider} />
+            <TestStateChip hasItems={!!s.retrieval?.items?.length} attempt={s.retrieval?.attempt} />
             <div className="dd-pass-notes">
               <SaveToNotes title={`${dive.topic} — ${s.title}`} content={s.content} source={{ title: dive.topic, tier: 'reported' }} label="Notes" />
             </div>
           </div>
+          <ReadAloud text={s.content} id={`dive:${dive.id}:${s.id}`} title={`${dive.topic} — ${s.title}`} />
           <MD text={s.content} color="var(--accent-text)" />
+          {s.retrieval?.items?.length > 0 && (
+            <RetrievalCheck items={s.retrieval.items} subject={dive.topic} surface="deepdive" artifactId={`dive:${dive.id}:${s.id}`}
+              source={dive.topic} attempt={s.retrieval.attempt} onGraph={setGraph} onAttempt={(a) => saveAttempt(s.id, a)} />
+          )}
           <DiagramBlock
             content={s.content}
             hint={`Diagram the structure of this pass on "${dive.topic}".`}
@@ -243,7 +277,7 @@ export default function DeepDive() {
 
       {running && stream && (
         <div className="dd-pass" data-live>
-          <MD text={stream + '▍'} color="var(--accent-text)" />
+          <MD text={streamBody(stream) + '▍'} color="var(--accent-text)" />
         </div>
       )}
       {running && !stream && <SectionSkeleton rows={6} lead label="research pass" />}

@@ -83,6 +83,11 @@ function skillFromConcepts(concepts, base) {
   const lastSeen = withData.reduce((m, c) => Math.max(m, c.lastSeen || 0), 0) || null;
   const movedBy = withData.flatMap((c) => c.sources || []).sort((a, b) => (b.at || 0) - (a.at || 0))[0] || null;
   const conceptNames = withData.map((c) => c.topic);
+  // Batch AA / phase 7: what RETRIEVAL says, separately from exposure. Only
+  // module:'retrieval' observations carry a performance-derived confidence
+  // (protocol.recordAttempt); generation/reading logs carry none.
+  const retrievalPts = withData.flatMap((c) => c.sources || []).filter((s) => s.module === 'retrieval' && typeof s.confidence === 'number').sort((a, b) => (b.at || 0) - (a.at || 0));
+  const lastRetrieval = retrievalPts[0] || null;
   return {
     ...base,
     confidence: confs.length ? Math.round(avg(confs)) : null,
@@ -93,6 +98,7 @@ function skillFromConcepts(concepts, base) {
     lastSeen,
     decaying: !!lastSeen && Date.now() - lastSeen > DECAY_DAYS * DAY,
     movedBy,
+    retrieval: { attempts: retrievalPts.length, last: lastRetrieval, series: retrievalPts.slice().reverse().map((p) => p.confidence) },
     conceptNames,
     due: conceptNames.reduce((n, name) => n + dueCountFor(name), 0),
   };

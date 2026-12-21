@@ -25,6 +25,8 @@ export const RIGOR_FRAGMENTS = {
     '## Where This Breaks Down\nSteelman the single strongest objection — the best version a serious critic would make, not a token caveat — and name who makes it (a school of thought or a named critic). Where they apply, address survivorship bias, unfalsifiability, and circumstance-dependence.',
   disconfirming:
     '## Disconfirming Test\nWhat CB would OBSERVE if this were wrong for him specifically: a concrete signal to watch for and a review horizon (a date or a metric threshold). Make it falsifiable.',
+  consensus:
+    '## Confidence / Consensus Split\nSeparate what is ESTABLISHED (broad agreement, strong evidence) from what is CONTESTED or open, and state your overall confidence in one line.',
   friction:
     '## Friction\nWhere CB\'s actual context resists this material — the place it does NOT fit his constraints — surfaced honestly rather than resolved cheaply.',
 };
@@ -33,12 +35,14 @@ export const RIGOR_FRAGMENTS = {
 //   surface  → tier chips only (no rigor sections)
 //   standard → + evidence quality, sources
 //   deep     → + lineage, where this breaks down
-//   expert   → + disconfirming test, friction, primary-source anchors
+//   expert   → + consensus split, disconfirming test, friction, primary-source anchors
+// This is the SINGLE section skeleton for every surface (Batch AA / phase 4):
+// utils.depthProtocol() carries research behaviour only, never sections.
 export const DEPTH_SECTIONS = {
   surface: [],
   standard: ['evidence', 'sources'],
   deep: ['evidence', 'sources', 'lineage', 'breakdown'],
-  expert: ['evidence', 'sources', 'lineage', 'breakdown', 'disconfirming', 'friction'],
+  expert: ['evidence', 'sources', 'lineage', 'breakdown', 'consensus', 'disconfirming', 'friction'],
 };
 
 export function normalizeDepth(depth) {

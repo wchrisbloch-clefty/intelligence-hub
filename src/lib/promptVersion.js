@@ -10,7 +10,8 @@
 //
 // BUMP the number for an artifact type whenever its generation prompt changes.
 export const PROMPT_VERSION = {
-  studyGuide: 10, // Batch Z-3 close-out: bookshelf (READER_LIBRARY in SYSTEM_LEARNING) names Grover's Winning, not Welch's.
+  studyGuide: 11, // Batch AA: learning protocol — retrieval items attempted inline (not auto-vaulted), learner inventory (missed items) in the prompt, real web retrieval (searchEnabled) for post-cutoff theses; chapter dives emit retrieval items.
+  // (v10 was Batch Z-3 close-out: bookshelf (READER_LIBRARY in SYSTEM_LEARNING) names Grover's Winning, not Welch's.
   // (v9 was Batch Z-3 / L1: typed TOC — guide walks chapters only, grouped by Part; chapter dives only for chapters. (8: Batch Z / Order D: LENS + SUBJECT_FIDELITY replace CB_IDENTITY; examples from the book's own world; reader context only via Layer 3 (disabled))
   // (v7 was: shared VOICE fragment — meaning-level framing + sports analogies, no fake-precision telemetry)
   // (v6 was: source grounding / user copy + TOC retrieval / chapter-anchored generation + chapter dives / verified tier from a physical copy)
@@ -18,8 +19,8 @@ export const PROMPT_VERSION = {
   // (v4 was: tier ceiling / no false [verified] + grounding-constrained frameworks + per-framework disconfirming + diagram regenerates)
   // (v3 was PR B: depth-bound rigor + networked read-next + analytical diagram)
   // (v2 was #29: grounding + tier chips + "Where This Breaks Down" + no telemetry leak)
-  deepDive: 2, // Batch Z / Order D: system prompt is LENS + SUBJECT_FIDELITY (no reader goals)
-  ladder: 3, // Batch Z-3 close-out: SYSTEM_LEARNING bookshelf now names Grover's Winning (v2: Batch Z / Order D: ladder prompt no longer bends modules toward passive income / BD)
+  deepDive: 3, // Batch AA: grounding anchor + territory map, learner inventory, DEPTH_SECTIONS skeleton, retrieval items per pass. (v2: Batch Z / Order D: system prompt is LENS + SUBJECT_FIDELITY, no reader goals)
+  ladder: 4, // Batch AA: pretest-set starting level, grounding + territory, inventory. (v3: SYSTEM_LEARNING bookshelf names Grover's Winning; v2: ladder prompt no longer bends modules toward passive income / BD)
   signals: 3, // Batch Z / Order D: VOICE composes from LENS; system prompt has no reader goals
   // (v2 was: + shared VOICE fragment)
 };

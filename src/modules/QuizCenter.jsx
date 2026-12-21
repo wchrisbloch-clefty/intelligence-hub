@@ -2,8 +2,9 @@ import { useState, useEffect } from 'react';
 import { useApp } from '../App.jsx';
 import { callClaude, buildQuizPrompt } from '../utils.js';
 import { readLocal, writeThrough, hydrate } from '../lib/storage.js';
-import { recordQuizResult, createCard } from '../lib/reviews.js';
-import { logConcept } from '../lib/graph.js';
+import { recordQuizResult } from '../lib/reviews.js';
+import { groundSubject, groundingPrompt, groundingFrom, recordAttempt, quizResultsToGrades } from '../lib/protocol.js';
+import { AssessBlock, buildAssessment } from './shared/Protocol.jsx';
 import { SYSTEM_BASE } from '../constants.js';
 import MD from './shared/MD.jsx';
 import Icon from './shared/Icon.jsx';
@@ -26,12 +27,12 @@ const PRESET_TOPICS = [
 
 const STORAGE_KEY = 'aether_quiz_results';
 
-// Quizzes here are generated from a bare topic label using model knowledge —
-// no grounding document, no verification. Per the epistemic scope, a quiz never
-// asserts its own trust; it inherits its source's. That source is ungrounded
-// model synthesis, so the inherited tier is `inferred` — a question can't look
-// more certain than the (unverified) knowledge it was generated from.
-const QUIZ_SOURCE_TIER = 'inferred';
+// Batch AA / phase 2: a quiz from a bare topic used to assert facts from
+// ungrounded model knowledge — the least honest surface in the app. Now every
+// quiz first runs real web retrieval on the topic (groundSubject, cached 7 days)
+// and its questions are written FROM that grounding. A quiz never asserts its own
+// trust; it inherits its source's: `reported` when retrieval found sources,
+// `inferred` when it didn't (and the ASSESS block says so).
 
 // Quiz history persists cross-device: instant local read, server write-through.
 function loadResults() { return readLocal(STORAGE_KEY, []); }
@@ -71,6 +72,8 @@ export default function QuizCenter() {
   const [gapLoading, setGapLoading] = useState(false);
   const [history,    setHistory]    = useState(loadResults);
   const [customTopic, setCustomTopic] = useState('');
+  const [assessment, setAssessment] = useState(null);
+  const [sourceTier, setSourceTier] = useState('inferred');
 
   // Pull any history saved on another device once mounted.
   useEffect(() => {
@@ -86,11 +89,17 @@ export default function QuizCenter() {
     setView('quiz');
     setGenerating(true);
     setQuestions([]);
-    setGapReport('');
+    setGapReport(''); setAssessment(null); setSourceTier('inferred');
     try {
+      const g = await groundSubject({ subject: topicObj.label, depth: 'standard', kind: 'quiz topic', callAI: callClaude }).catch(() => null);
+      setSourceTier(g?.tier || 'inferred');
+      setAssessment(buildAssessment({ subject: topicObj.label, gate: null, grounding: groundingFrom(g) }));
+      const anchor = g?.anchor
+        ? `\n\n${groundingPrompt(g)}\nWrite every question so its answer is supported by the GROUNDING above. Do not test details the grounding doesn't cover.`
+        : '\n\nNo sources were retrieved for this topic. Test only well-established, textbook-level facts; skip anything contested or recent.';
       const raw = await callClaude({
         system: SYSTEM_BASE,
-        messages: [{ role: 'user', content: buildQuizPrompt({ subject: topicObj.label, count: 6, includeRate: true }) }],
+        messages: [{ role: 'user', content: buildQuizPrompt({ subject: topicObj.label, count: 6, includeRate: true }) + anchor }],
         maxTokens: 1200,
       });
       const clean = raw.replace(/```json|```/g, '').trim();
@@ -113,12 +122,11 @@ export default function QuizCenter() {
     // Schedule a spaced-repetition review for this topic.
     const reviewId = topic.id === 'custom' ? topic.label.toLowerCase().replace(/\s+/g, '_') : topic.id;
     recordQuizResult({ topicId: reviewId, topicLabel: topic.label, results });
-    // Connect the quizzed topic into the graph — right and wrong both count,
-    // a miss is signal — and turn each missed MC question into a review card.
-    const { graph: g } = await logConcept({ topic: topic.label, source: topic.label, module: 'quiz', confidence: mcTotal ? Math.round((mcCorrect / mcTotal) * 10) : null });
+    // Phase 6 via the shared protocol: every graded answer becomes a card scheduled
+    // by performance (a miss is due now), the attempt joins the retrieval record
+    // that ASSESS reads next time, and the graph gets confidence FROM the score.
+    const { graph: g } = await recordAttempt({ subject: topic.label, surface: 'quiz', artifactId: `quiz:${entry.id}`, results: quizResultsToGrades(results), source: topic.label });
     if (g) setGraph(g);
-    results.filter(r => r.type === 'mc' && !r.correct).forEach(r =>
-      createCard({ front: r.question, back: `Correct: ${r.model}${r.explanation ? ' — ' + r.explanation : ''}`, source: topic.label, module: 'quiz', topic: topic.label }));
     setView('result');
     setGapLoading(true);
     try {
@@ -171,6 +179,7 @@ export default function QuizCenter() {
         <div className="qc-score">
           <div className="qc-score-pct" data-low={pct >= 50 ? undefined : ''}>{pct}%</div>
           <div className="qc-score-line">{score}/{total} correct · {topic?.label}</div>
+          {assessment && <AssessBlock assessment={assessment} />}
           <div className="qc-score-note">{pct >= 70 ? 'Strong foundation.' : pct >= 50 ? 'Gaps identified — see analysis below.' : 'Significant room to deepen — this is the signal.'}</div>
         </div>
 
@@ -206,7 +215,7 @@ export default function QuizCenter() {
       <div className="qc" data-pad="" data-w="quiz">
         {generating || questions.length === 0 ? (
           <div className="qc-wait">
-            <div className="qc-wait-text">Building your {topic?.label} quiz…</div>
+            <div className="qc-wait-text">Grounding {topic?.label} in sources, then writing your quiz…</div>
             <ThinkingDots color="var(--accent-text)" />
           </div>
         ) : (
@@ -215,7 +224,8 @@ export default function QuizCenter() {
               <button type="button" className="qc-back tap" onClick={() => setView('pick')}>← Exit</button>
               <div className="qc-bar-topic">{topic?.label}</div>
             </div>
-            <QuizMode questions={questions} color="var(--accent-text)" sourceTier={QUIZ_SOURCE_TIER} onComplete={onQuizDone} />
+            {assessment && <AssessBlock assessment={assessment} />}
+            <QuizMode questions={questions} color="var(--accent-text)" sourceTier={sourceTier} onComplete={onQuizDone} />
           </>
         )}
       </div>

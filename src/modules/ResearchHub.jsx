@@ -7,7 +7,9 @@ import { logConcept } from '../lib/graph.js';
 import { readLocal, writeThrough, hydrate } from '../lib/storage.js';
 import { getFeed, relTime } from '../lib/adapters.js';
 import { matchItems } from '../lib/topics.js';
-import { TIER_INSTRUCTION } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, DEPTHS } from '../lib/rigor.js';
+import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, structurePrompt, retrievalInstruction, splitRetrieval } from '../lib/protocol.js';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
 import { SectionSkeleton, SectionError } from './shared/SectionState.jsx';
 import { SYSTEM_BASE } from '../constants.js';
 
@@ -229,7 +231,10 @@ const SOURCE_LIBRARY = [
 ];
 
 export default function ResearchHub() {
-  const { research, setResearch, captureRoute, clearCapture, applyRoute } = useApp();
+  const { research, setResearch, captureRoute, clearCapture, applyRoute, setGraph } = useApp();
+  const [rhGate, setRhGate] = useState(null);   // phase 1 gate: { query }
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [checkErr, setCheckErr] = useState('');
   const [activeThread, setActiveThread] = useState(null);
   const [searchInput, setSearchInput] = useState('');
   const [messages, setMessages] = useState([]);
@@ -263,8 +268,14 @@ export default function ResearchHub() {
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, loading, stream]);
 
-  const startThread = async (query) => {
+  // Phase 1: a new thread opens the pretest/inventory gate; its confirm starts it.
+  const startThread = (query) => { if (query?.trim()) { setRhGate({ query: query.trim() }); setShowNewThread(false); } };
+  const confirmThread = async (g) => {
+    const query = rhGate.query; setRhGate(null);
+    const grounding = groundingForDepth(await g.groundingPromise, g.depth);
     const thread = {
+      depth: g.depth, grounding,
+      assessment: buildAssessment({ subject: query, gate: g, grounding: groundingFrom(grounding) }),
       id: uid(),
       title: query.slice(0, 60) + (query.length > 60 ? '...' : ''),
       query,
@@ -303,9 +314,14 @@ export default function ResearchHub() {
     setStream('');
     setThreadErr('');
     try {
+      // Research is a full-rigor surface: grounding + territory (phase 2/3), the
+      // learner inventory (the loop), and the depth's section skeleton + tier
+      // discipline (phase 4) — threads used to carry no tier instruction at all.
+      const th = threads.find((t) => t.id === threadId);
+      const proto = th?.depth ? [groundingPrompt(th.grounding), inventoryPrompt(assess({ subject: th.query || th.title })), structurePrompt(th.depth)].filter(Boolean).join('\n\n') : TIER_INSTRUCTION;
       const system = {
         cached: SYSTEM_BASE,
-        dynamic: "\n\nMODE: TRUTH & RESEARCH HUB\nYour job: cut through narrative, surface signal, flag bias, give CB the contrarian insight most people miss. Prioritize analytical depth and objectivity over forced connections. End every response with: (1) Truth Score (1-10, how confident you are in this), (2) Bias Flags (sources or narratives to be skeptical of), (3) Decisive Bet (what CB should do with this information). Be rigorous.",
+        dynamic: "\n\nMODE: TRUTH & RESEARCH HUB\nYour job: cut through narrative, surface signal, flag bias, give CB the contrarian insight most people miss. Prioritize analytical depth and objectivity over forced connections. End every response with: (1) Truth Score (1-10, how confident you are in this), (2) Bias Flags (sources or narratives to be skeptical of), (3) Decisive Bet (what CB should do with this information). Be rigorous." + `\n\n${proto}`,
       };
       const reply = await callClaude({ system, messages: newMsgs.map(m => ({ role: m.role, content: m.content })), searchEnabled, onToken: (t) => setStream(s => s + t) });
       const assistantMsg = { role: 'assistant', content: reply };
@@ -319,6 +335,24 @@ export default function ResearchHub() {
     }
     setStream('');
     setLoading(false);
+  };
+
+  // Phase 6 — retrieval items from THIS thread, attempted inline; stored on it.
+  const patchThread = async (id, patch) => {
+    const updated = research.map((t) => (t.id === id ? { ...t, ...patch } : t));
+    setResearch(updated); await saveResearch(updated);
+  };
+  const buildThreadCheck = async (th) => {
+    if (checkBusy || !th) return;
+    setCheckBusy(true); setCheckErr('');
+    try {
+      const transcript = messages.filter((m) => m.role === 'assistant').map((m) => m.content).join('\n\n').slice(-9000);
+      const reply = await callClaude({ system: 'You write retrieval-practice items from a research thread. Output only what is asked.', messages: [{ role: 'user', content: `Research thread on "${th.query || th.title}":\n\n${transcript}\n\nWrite items testing what THIS thread established.\n${retrievalInstruction(4)}` }], job: 'fast', maxTokens: 900 });
+      const { items } = splitRetrieval(reply.includes('---RETRIEVAL---') ? reply : `---RETRIEVAL---\n${reply}`);
+      if (!items.length) throw new Error('No retrieval items came back.');
+      await patchThread(th.id, { retrieval: { items, attempt: null } });
+    } catch (e) { setCheckErr(e?.message || 'Retrieval items unavailable.'); }
+    setCheckBusy(false);
   };
 
   const retryThread = () => {
@@ -370,6 +404,13 @@ export default function ResearchHub() {
           <div className="rh-src-domain">{s.domain} · click to research</div>
         </button>
       ))}
+    </div>
+  );
+
+  if (rhGate) return (
+    <div className="rh-col760">
+      <ProtocolGate subject={rhGate.query} kind="research question" allowed={DEPTHS} fallback="standard"
+        confirmLabel="Start research" onConfirm={confirmThread} onCancel={() => setRhGate(null)} />
     </div>
   );
 
@@ -477,10 +518,15 @@ export default function ResearchHub() {
         <div className="rh-tv-bar">
           <div>
             <button type="button" className="rh-back tap" onClick={() => setActiveThread(null)}>← Research Hub</button>
-            <div className="rh-tv-title">{thread?.title}</div>
+            <div className="rh-tv-title">{thread?.title} <TestStateChip hasItems={messages.some((m) => m.role === 'assistant')} attempt={thread?.retrieval?.attempt} /></div>
           </div>
           <div className="rh-tv-tools">
             {thread && <FollowButton name={thread.title} source="research" />}
+            {thread && !thread.retrieval?.items?.length && (
+              <button type="button" className="rh-web tap" onClick={() => buildThreadCheck(thread)} disabled={checkBusy || !messages.some((m) => m.role === 'assistant')} aria-busy={checkBusy || undefined}>
+                <Icon name="ListChecks" size={13} aria-hidden="true" /> {checkBusy ? '…' : 'Test & finish'}
+              </button>
+            )}
             <button type="button" className="rh-web tap" aria-pressed={searchEnabled} onClick={() => setSearchEnabled(s => !s)}>
               <Icon name="Globe" size={13} aria-hidden="true" /> Web {searchEnabled ? 'ON' : 'OFF'}
             </button>
@@ -489,6 +535,7 @@ export default function ResearchHub() {
       </div>
 
       <div data-status={threadStatus} className="rh-tv-body">
+        {thread?.assessment && <div className="rh-col760"><AssessBlock assessment={thread.assessment} /></div>}
         {/* Live signals — feed items matching this thread's topic, pulled in
             automatically, marked new since last visit, source + tier shown. */}
         {thread && (() => {
@@ -553,6 +600,14 @@ export default function ResearchHub() {
         {loading && !stream && (
           <div className="rh-col760">
             <SectionSkeleton rows={messages.some(m => m.role === 'assistant') ? 3 : 6} lead label="research analysis" />
+          </div>
+        )}
+        {checkErr && <div className="rh-col760"><SectionError label="the self-test" onRetry={() => buildThreadCheck(thread)} detail={checkErr} /></div>}
+        {thread?.retrieval?.items?.length > 0 && !loading && (
+          <div className="rh-col760">
+            <RetrievalCheck items={thread.retrieval.items} subject={thread.query || thread.title} surface="research" artifactId={`research:${thread.id}`}
+              source={thread.title} attempt={thread.retrieval.attempt} onGraph={setGraph}
+              onAttempt={(attempt) => patchThread(thread.id, { retrieval: { ...thread.retrieval, attempt } })} />
           </div>
         )}
         {threadStatus === 'error' && (

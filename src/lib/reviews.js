@@ -124,3 +124,39 @@ export function createCard({ front, back, source = null, module = null, topic = 
 }
 
 export function cardCount() { return loadCards().length; }
+
+// Batch AA / phase 6: write a card FROM AN ATTEMPT. The schedule comes from how
+// the learner actually did (SM-2 quality 0–5), not "due now" for everything:
+//   miss (<3)  → due now, interval 1, ease −0.2   (relearn today)
+//   partial(3) → due in 1 day, ease −0.05
+//   got (≥4)   → due in max(1, interval×ease) days, ease +0.1
+// Field names match MasteryVault's own SM-2 (interval / easeFactor / dueDate /
+// reviews). A re-attempt of an existing card (same front) reschedules it rather
+// than duplicating, so a second visit moves the same card.
+export function recordCardAttempt({ front, back, quality = 1, source = null, module = null, topic = null } = {}) {
+  const f = norm(front), b = norm(back);
+  if (!f || !b) return { ok: false, reason: 'empty' };
+  const cards = loadCards();
+  const i = cards.findIndex((c) => norm(c.front).toLowerCase() === f.toLowerCase());
+  const prev = i >= 0 ? cards[i] : { id: cardId(), front: f, back: b, source, module, topic, interval: 1, easeFactor: 2.5, reviews: 0, createdAt: Date.now() };
+  let { interval = 1, easeFactor = 2.5 } = prev;
+  let dueDate;
+  if (quality < 3) { interval = 1; easeFactor = Math.max(1.3, easeFactor - 0.2); dueDate = Date.now(); }
+  else if (quality === 3) { interval = 1; easeFactor = Math.max(1.3, easeFactor - 0.05); dueDate = Date.now() + DAY; }
+  else { interval = Math.min(30, Math.max(1, Math.round((i >= 0 ? interval : 1) * (i >= 0 ? easeFactor : 1)))); easeFactor = Math.min(3, easeFactor + 0.1); dueDate = Date.now() + interval * DAY; }
+  const card = { ...prev, interval, easeFactor: Math.round(easeFactor * 100) / 100, dueDate, reviews: (prev.reviews || 0) + 1, lastQuality: quality, lastAttemptAt: Date.now() };
+  const next = i >= 0 ? cards.map((c, j) => (j === i ? card : c)) : [card, ...cards];
+  writeThrough(FLASH, next);
+  return { ok: true, created: i < 0, card };
+}
+
+// Phase 7: everything due now — SM-2 cards grouped by topic + topic reviews.
+export function dueSummary(now = Date.now()) {
+  const cards = loadCards().filter((c) => (c.dueDate || 0) <= now);
+  const byTopic = {};
+  for (const c of cards) { const t = c.topic || 'Unsorted'; byTopic[t] = (byTopic[t] || 0) + 1; }
+  const topics = Object.entries(byTopic).map(([topic, n]) => ({ topic, n })).sort((a, b) => b.n - a.n);
+  const reviews = dueReviews(loadIndex(), now);
+  const nextCard = loadCards().filter((c) => (c.dueDate || 0) > now).sort((a, b) => a.dueDate - b.dueDate)[0] || null;
+  return { cards: cards.length, topics, reviews, nextDueAt: nextCard?.dueDate || null, total: loadCards().length };
+}

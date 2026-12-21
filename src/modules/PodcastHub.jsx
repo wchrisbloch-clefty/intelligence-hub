@@ -9,6 +9,7 @@ import MD from './shared/MD.jsx';
 import { ThinkingDots } from './shared/Common.jsx';
 import { SectionSkeleton, SectionError } from './shared/SectionState.jsx';
 import Icon from './shared/Icon.jsx';
+import ReadAloud from './shared/ReadAloud.jsx';
 import './podcast-hub.css';
 
 const SRC_TYPES = USER_GROUNDING_TYPES.filter((t) => ['excerpt', 'notes'].includes(t.id));
@@ -36,36 +37,9 @@ function PodCard({ ep, idx, onSaveToVault }) {
   // Failure as STATE, not content: 'Network error — try again.' used to be
   // cached as the mode's result (and so could be saved to the Vault).
   const [aiErr, setAiErr] = useState({}); // mode -> error message
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(false); // shows the shared ReadAloud player
   const [vaulted, setVaulted] = useState(false);
   const [userSrc, setUserSrc] = useState(null); // real transcript / notes the user pasted
-  const [ttsSupported] = useState(() => typeof window !== 'undefined' && 'speechSynthesis' in window);
-
-  const getBestVoice = () => {
-    const voices = window.speechSynthesis.getVoices();
-    return voices.find(v => v.lang.startsWith('en') && v.name.includes('Natural'))
-      || voices.find(v => v.lang.startsWith('en') && !v.localService)
-      || voices.find(v => v.lang.startsWith('en'))
-      || null;
-  };
-
-  const handleReadAloud = () => {
-    if (!ttsSupported) return;
-    if (reading || window.speechSynthesis.speaking) {
-      window.speechSynthesis.cancel();
-      setReading(false);
-      return;
-    }
-    const text = `${ep.title}, from ${ep.show}. ${ep.desc || ''}`;
-    const utt = new SpeechSynthesisUtterance(text);
-    const voice = getBestVoice();
-    if (voice) utt.voice = voice;
-    utt.rate = 0.95;
-    utt.onend = () => setReading(false);
-    utt.onerror = () => setReading(false);
-    window.speechSynthesis.speak(utt);
-    setReading(true);
-  };
 
   const handleAI = (mode) => {
     if (aiPanel === mode) { setAiPanel(''); return; }
@@ -189,16 +163,16 @@ function PodCard({ ep, idx, onSaveToVault }) {
             <Icon name={t.icon} aria-hidden="true" /> {aiLoading && aiPanel === t.id && !aiCache[t.id] ? '…' : aiPanel === t.id ? 'Hide' : t.id === 'summary' ? 'Summary' : t.id === 'takeaways' ? 'Takeaways' : 'Deep Dive'}
           </button>
         ))}
-        {ttsSupported && (
-          <button type="button" onClick={handleReadAloud} className="pod-tog tap" aria-pressed={reading}>
-            {reading
-              ? <><span className="pod-wave" aria-hidden="true">
-                  {[0,1,2,3,4].map(i => <span key={i} />)}
-                </span> Stop</>
-              : '🔊 Read Aloud'}
-          </button>
-        )}
+        <button type="button" onClick={() => setReading((r) => !r)} className="pod-tog tap" aria-pressed={reading}>
+          <Icon name="Volume2" aria-hidden="true" /> {reading ? 'Hide reader' : 'Read Aloud'}
+        </button>
       </div>
+      {/* Batch AA2: the shared reader (ported out of this file) — section-aware,
+          resumable, iOS-safe. Reads the episode plus whatever brief is open. */}
+      {reading && (
+        <ReadAloud id={`pod:${ep.link || ep.title}`} title={ep.title}
+          text={`## ${ep.title}\nFrom ${ep.show}. ${ep.desc || ''}${aiPanel && aiCache[aiPanel] ? `\n\n## ${aiPanel === 'summary' ? 'Summary' : aiPanel === 'takeaways' ? 'Takeaways' : 'Deep dive'}\n${aiCache[aiPanel]}` : ''}`} />
+      )}
     </div>
   );
 }
@@ -226,9 +200,7 @@ export default function PodcastHub() {
   const [pasteResult, setPasteResult] = useState('');
   const [pasteLoading, setPasteLoading] = useState(false);
   const [pasteErr, setPasteErr] = useState(''); // was written into pasteResult as content
-  const [pasteReading, setPasteReading] = useState(false);
   const [pasteVaulted, setPasteVaulted] = useState(false);
-  const [ttsGlobal] = useState(() => typeof window !== 'undefined' && 'speechSynthesis' in window);
 
   const pasteHasContent = pasteUrl.trim() || pasteText.trim();
   // Explicit status of the paste-analysis artifact. 'empty' has no placeholder —
@@ -266,24 +238,6 @@ export default function PodcastHub() {
       setPasteErr(e?.message || 'The AI providers were unavailable.');
     }
     setPasteLoading(false);
-  };
-
-  const handlePasteReadAloud = () => {
-    if (!ttsGlobal) return;
-    if (pasteReading || window.speechSynthesis.speaking) {
-      window.speechSynthesis.cancel(); setPasteReading(false); return;
-    }
-    const textToRead = pasteResult || pasteText;
-    if (!textToRead.trim()) return;
-    const utt = new SpeechSynthesisUtterance(textToRead.slice(0, 3000));
-    const voices = window.speechSynthesis.getVoices();
-    const voice = voices.find(v => v.lang.startsWith('en') && !v.localService) || voices.find(v => v.lang.startsWith('en')) || null;
-    if (voice) utt.voice = voice;
-    utt.rate = 0.95;
-    utt.onend = () => setPasteReading(false);
-    utt.onerror = () => setPasteReading(false);
-    window.speechSynthesis.speak(utt);
-    setPasteReading(true);
   };
 
   const loadPod = useCallback(async (pod) => {
@@ -461,12 +415,6 @@ export default function PodcastHub() {
                   <Icon name={btn.icon} aria-hidden="true" /> {pasteLoading && pasteMode === btn.id ? 'Analyzing…' : btn.label}
                 </button>
               ))}
-              {ttsGlobal && (
-                <button type="button" onClick={handlePasteReadAloud} disabled={!pasteHasContent && !pasteResult}
-                  className="pod-tog tap" data-size="lg" aria-pressed={pasteReading}>
-                  {pasteReading ? '⏹ Stop' : '🔊 Read Aloud'}
-                </button>
-              )}
               {pasteHasContent && (
                 <button type="button" onClick={() => { setPasteUrl(''); setPasteText(''); setPasteResult(''); setPasteMode(''); setPasteErr(''); }}
                   className="pod-tog pod-clear tap" data-size="clear">
@@ -482,6 +430,7 @@ export default function PodcastHub() {
                 {pasteStatus === 'loading' ? <SectionSkeleton rows={pasteMode === 'deepdive' ? 6 : 3} label="podcast analysis" />
                   : pasteStatus === 'error' ? <SectionError label="this analysis" onRetry={() => runPaste(pasteMode)} detail={pasteErr} /> : (
                   <>
+                    <ReadAloud text={pasteResult} id={`pod-paste:${pasteMode}:${pasteResult.length}`} title="Podcast analysis" />
                     <MD text={pasteResult} color="var(--accent-text)" />
                     {!pasteVaulted
                       ? <button type="button" onClick={() => { saveToVault(pasteUrl.trim() ? `[Podcast] ${pasteUrl.trim().slice(0, 60)}` : '[Podcast Notes] Paste Analysis', pasteResult); setPasteVaulted(true); }} className="pod-vault tap">

@@ -19,9 +19,16 @@ const defaultLayout = () => ({ order: SECTIONS.map((s) => s.id), hidden: [], col
 export function loadLayout() {
   const raw = readLocal(LAYOUT_KEY, null);
   if (!raw || !Array.isArray(raw.order)) return defaultLayout();
-  // Merge so sections added in later releases still appear (appended, visible).
+  // Merge so sections added in later releases still appear (visible) — slotted in
+  // right after the section that precedes them in the registry, not dumped at the
+  // bottom of a saved layout (Batch AA: "Due for review" belongs near the top).
   const known = SECTIONS.map((s) => s.id);
-  const order = [...raw.order.filter((id) => sectionById(id)), ...known.filter((id) => !raw.order.includes(id))];
+  const order = raw.order.filter((id) => sectionById(id));
+  for (const id of known) {
+    if (order.includes(id)) continue;
+    const prev = known.slice(0, known.indexOf(id)).reverse().find((p) => order.includes(p));
+    order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, id);
+  }
   return { order, hidden: (raw.hidden || []).filter(sectionById), collapsed: (raw.collapsed || []).filter(sectionById) };
 }
 

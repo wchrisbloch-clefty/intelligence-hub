@@ -11,6 +11,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { storage } from '../../lib/storage';
 import MD from './MD';
+import ReadAloud from './ReadAloud.jsx';
 import { SectionSkeleton, SectionError, SectionEmpty } from './SectionState.jsx';
 import './recap-card.css';
 
@@ -85,6 +86,7 @@ export default function RecapCard() {
             {generated && <><span aria-hidden="true">·</span><span>{relTime(generated)}</span></>}
             {provider && <><span aria-hidden="true">·</span><span>via {provider}</span></>}
           </div>
+          <ReadAloud text={body} id={`recap:${current.key}:${generated || ''}`} title={current.label} />
           <div className="rc-body" data-expanded={expanded ? '1' : '0'}>
             <MD text={body} color="var(--accent-text)" />
           </div>
