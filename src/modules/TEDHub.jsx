@@ -164,13 +164,15 @@ function TalkCard({ talk, onSaveToVault }) {
       let webThesis = '';
       if (isPostCutoff(String(talk.year))) {
         try {
+          let ev = null;
           webThesis = await callClaude({
+            onSearch: (e) => { ev = e; },
             system: 'You retrieve the actual argument of one specific TED talk from current sources. Report only what is truly in THIS talk; if you cannot find it, reply exactly NOT FOUND.',
             messages: [{ role: 'user', content: `What is the actual core argument and structure of the TED talk "${talk.title}" by ${talk.speaker} (${talk.year})?` }],
             // searchEnabled is what retrieves — `job:'web'` alone is model recall.
             searchEnabled: true, job: 'web', maxTokens: 600,
           });
-          if (/^\s*NOT FOUND/i.test(webThesis)) webThesis = '';
+          if (/^\s*NOT FOUND/i.test(webThesis) || !ev?.results?.length) webThesis = ''; // retrieval check
         } catch { /* best-effort */ }
       }
       const gm = userSrc?.text ? groundingTypeMeta(userSrc.type) : null;

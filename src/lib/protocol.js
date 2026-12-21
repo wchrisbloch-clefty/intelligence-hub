@@ -235,20 +235,28 @@ TERRITORY: a map of the surrounding subject matter — (a) 4–6 adjacent concep
 If you cannot find reliable sources about THIS specific subject, reply exactly NOT FOUND. Never fill gaps from memory.`;
 
   let reply = '';
+  let evidence = null; // what web_search ACTUALLY returned (callClaude onSearch)
   try {
-    reply = await callAI({ system: 'You are a research librarian. Retrieve; do not recall. Report only what sources say about THIS subject.', messages: [{ role: 'user', content: ask }], searchEnabled: true, job: 'web', maxTokens: territory ? 1400 : 700 });
-    attempts.push({ source: 'web retrieval', detail: NOT_FOUND.test(reply) ? 'NOT FOUND' : 'ok' });
+    reply = await callAI({ system: 'You are a research librarian. Retrieve; do not recall. Report only what sources say about THIS subject.', messages: [{ role: 'user', content: ask }], searchEnabled: true, job: 'web', maxTokens: territory ? 1400 : 700, onSearch: (e) => { evidence = e; } });
+    const n = evidence?.results?.length || 0;
+    attempts.push({ source: 'web retrieval', detail: NOT_FOUND.test(reply) ? 'NOT FOUND' : `${evidence?.searches || 0} search(es), ${n} result(s)${evidence?.errors?.length ? `, errors: ${evidence.errors.join(', ')}` : ''}` });
   } catch (e) {
     attempts.push({ source: 'web retrieval', detail: `failed — ${e?.message || 'unavailable'}` });
   }
-  const found = reply && !NOT_FOUND.test(reply);
+  // THE RETRIEVAL CHECK: a reply counts as retrieved only if web_search returned
+  // results. Text that merely SAYS it found sources is model recall — the same
+  // failure that surfaced three times (Chip War publisher block, Coffee Bean for
+  // Kids page, the pre-AA TOC web pass).
+  const retrieved = (evidence?.results?.length || 0) > 0;
+  const found = reply && !NOT_FOUND.test(reply) && retrieved;
   const pick = (label) => {
     const m = new RegExp(`${label}:\\s*([\\s\\S]*?)(?=\\n[A-Z]{4,}:|$)`).exec(reply || '');
     return m ? m[1].trim() : '';
   };
   let out;
   if (found) {
-    out = { kind: 'web', status: 'found', tier: 'reported', anchor: pick('ANCHOR') || reply.trim().slice(0, 1200), territory: territory ? pick('TERRITORY') : '', territoryTier: 'reported', detail: 'retrieved from web sources', attempts, at: Date.now() };
+    const hosts = [...new Set(evidence.results.map((r) => { try { return new URL(r.url).hostname.replace(/^www\./, ''); } catch { return ''; } }).filter(Boolean))];
+    out = { kind: 'web', status: 'found', tier: 'reported', anchor: pick('ANCHOR') || reply.trim().slice(0, 1200), territory: territory ? pick('TERRITORY') : '', territoryTier: 'reported', detail: `retrieved ${evidence.results.length} result(s) — ${hosts.slice(0, 3).join(', ')}`, sources: evidence.results.slice(0, 8), attempts, at: Date.now() };
   } else {
     // Phase 3 still runs at deep/expert — from model knowledge, tiered [inferred],
     // and labelled so. The anchor stays empty: we never invent one.
@@ -259,7 +267,11 @@ If you cannot find reliable sources about THIS specific subject, reply exactly N
         attempts.push({ source: 'territory (model knowledge)', detail: 'ok' });
       } catch (e) { attempts.push({ source: 'territory (model knowledge)', detail: `failed — ${e?.message || 'unavailable'}` }); }
     }
-    out = { kind: 'none', status: reply ? 'not-found' : 'failed', tier: 'inferred', anchor: '', territory: terr.trim(), territoryTier: 'inferred', detail: reply ? 'web search found no reliable source for this subject' : 'web retrieval unavailable', attempts, at: Date.now() };
+    const status = !reply ? 'failed' : NOT_FOUND.test(reply) ? 'not-found' : 'not-retrieved';
+    const detail = status === 'failed' ? 'web retrieval unavailable'
+      : status === 'not-found' ? 'web search found no reliable source for this subject'
+      : 'the reply cited sources but web search returned none — treated as model knowledge';
+    out = { kind: 'none', status, tier: 'inferred', anchor: '', territory: terr.trim(), territoryTier: 'inferred', detail, attempts, at: Date.now() };
   }
   // Cache hits AND honest misses; never cache a transport failure (retryable).
   if (out.status !== 'failed') cacheGrounding(s, territory, out).catch(() => {});

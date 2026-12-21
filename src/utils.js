@@ -513,8 +513,16 @@ function notifyAuthExpired() {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ih-auth-expired'));
 }
 
-export async function callClaude({ system, messages, maxTokens = 4096, searchEnabled = false, onToken, job = 'default', onProvider }) {
-  const body = { system, messages, max_tokens: maxTokens, stream: !!onToken, job };
+// onSearch(evidence) — when searchEnabled, reports what web_search ACTUALLY did:
+//   { searches, results:[{url,title}], errors:[code] }. A reply with no results is
+//   model recall, whatever it says — callers must not tier it [reported].
+// The web_search path in /api/chat ALWAYS answers as SSE (Anthropic stream
+// passthrough), so a search call streams internally even without onToken. Before
+// this, every non-streaming searchEnabled call parsed SSE as JSON and threw —
+// signals, book/TOC/TED passes and protocol grounding never retrieved anything.
+export async function callClaude({ system, messages, maxTokens = 4096, searchEnabled = false, onToken, job = 'default', onProvider, onSearch }) {
+  const streaming = !!onToken || searchEnabled;
+  const body = { system, messages, max_tokens: maxTokens, stream: streaming, job };
   if (searchEnabled) body.tools = [{ type: 'web_search_20250305', name: 'web_search' }];
 
   const res = await fetch('/api/chat', {
@@ -527,7 +535,7 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
   if (res.status === 401) { notifyAuthExpired(); throw new AuthError(); }
 
   // Non-streaming path — plain JSON { text } or { error }
-  if (!onToken) {
+  if (!streaming) {
     const data = await res.json().catch(() => ({ error: 'AI request failed — retry' }));
     if (!res.ok || data.error) throw new Error(data.error || 'AI request failed — retry');
     if (data.provider) onProvider?.(data.provider);
@@ -544,6 +552,7 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
   const decoder = new TextDecoder();
   let buffer = '';
   let full = '';
+  const evidence = { searches: 0, results: [], errors: [] };
 
   const handleEvent = (raw) => {
     // Each SSE block may have multiple lines; we only care about `data:` JSON.
@@ -556,7 +565,14 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
         const evt = JSON.parse(json);
         if (evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta') {
           full += evt.delta.text;
-          onToken(evt.delta.text);
+          onToken?.(evt.delta.text);
+        } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'server_tool_use' && evt.content_block.name === 'web_search') {
+          evidence.searches += 1;
+        } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'web_search_tool_result') {
+          // Success: content is a LIST of web_search_result; error: a single object.
+          const c = evt.content_block.content;
+          if (Array.isArray(c)) for (const r of c) { if (r?.url) evidence.results.push({ url: r.url, title: r.title || '' }); }
+          else if (c?.error_code) evidence.errors.push(c.error_code);
         } else if (evt.type === 'provider') {
           onProvider?.(evt.provider);
         } else if (evt.type === 'error') {
@@ -582,6 +598,7 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
   }
   if (buffer.trim()) handleEvent(buffer);
 
+  if (searchEnabled) onSearch?.(evidence);
   return full || 'No response.';
 }
 
