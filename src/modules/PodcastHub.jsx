@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useApp } from '../App.jsx';
 import { callClaude, fetchPodcastRSS, fmtDuration, fmtPodDate, saveNotes, uid } from '../utils.js';
 import { SYSTEM_BASE } from '../constants.js';
-import { TIER_INSTRUCTION, capTierMarkers } from '../lib/rigor.js';
+import { TIER_INSTRUCTION, capTierMarkers, verifyCitations, referentsFrom } from '../lib/rigor.js';
 import { USER_GROUNDING_TYPES, groundingTypeMeta } from '../lib/sourceGrounding.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
 import MD from './shared/MD.jsx';
@@ -10,6 +10,7 @@ import { ThinkingDots } from './shared/Common.jsx';
 import { SectionSkeleton, SectionError } from './shared/SectionState.jsx';
 import Icon from './shared/Icon.jsx';
 import ReadAloud from './shared/ReadAloud.jsx';
+import { CitationLine } from './shared/Protocol.jsx';
 import './podcast-hub.css';
 
 const SRC_TYPES = USER_GROUNDING_TYPES.filter((t) => ['excerpt', 'notes'].includes(t.id));
@@ -34,6 +35,7 @@ function PodCard({ ep, idx, onSaveToVault }) {
   const [aiPanel, setAiPanel] = useState(''); // '' | 'summary' | 'takeaways' | 'transcript'
   const [aiLoading, setAiLoading] = useState(false);
   const [aiCache, setAiCache] = useState({});
+  const [aiCites, setAiCites] = useState({}); // mode -> citation report
   // Failure as STATE, not content: 'Network error — try again.' used to be
   // cached as the mode's result (and so could be saved to the Vault).
   const [aiErr, setAiErr] = useState({}); // mode -> error message
@@ -66,7 +68,11 @@ function PodCard({ ep, idx, onSaveToVault }) {
         messages: [{ role: 'user', content: `${prompts[mode]}${userBlock}\n\n${TIER_INSTRUCTION}` }],
         maxTokens: mode === 'transcript' ? 1200 : 700,
       });
-      setAiCache(c => ({ ...c, [mode]: capTierMarkers(result, 'reported') })); // Step 0 level cap
+      // Level cap + referent check: the episode's own RSS metadata and any
+      // transcript the user pasted are the only sources this call was given.
+      const { text, report } = verifyCitations(capTierMarkers(result, 'reported'), referentsFrom({ sources: ep.link ? [{ url: ep.link }] : [], labels: [ep.title, ep.show, 'episode description', ...(gm ? [gm.label, 'transcript'] : [])] }));
+      setAiCache(c => ({ ...c, [mode]: text }));
+      setAiCites(c => ({ ...c, [mode]: report }));
     } catch (e) {
       setAiErr(m => ({ ...m, [mode]: e?.message || 'The AI providers were unavailable.' }));
     }
@@ -137,6 +143,7 @@ function PodCard({ ep, idx, onSaveToVault }) {
               : aiCache[aiPanel]
                 ? <>
                     <MD text={aiCache[aiPanel]} color="var(--accent-text)" />
+                    <CitationLine report={aiCites[aiPanel]} />
                     {!vaulted && (
                       <button type="button" onClick={() => { onSaveToVault(`[Podcast] ${ep.title}`, aiCache[aiPanel]); setVaulted(true); }} className="pod-vault tap">
                         <Icon name="Landmark" aria-hidden="true" /> Save to Vault
@@ -198,6 +205,7 @@ export default function PodcastHub() {
   const [pasteText, setPasteText]   = useState('');
   const [pasteMode, setPasteMode]   = useState('');
   const [pasteResult, setPasteResult] = useState('');
+  const [pasteCites, setPasteCites] = useState(null);
   const [pasteLoading, setPasteLoading] = useState(false);
   const [pasteErr, setPasteErr] = useState(''); // was written into pasteResult as content
   const [pasteVaulted, setPasteVaulted] = useState(false);
@@ -233,7 +241,8 @@ export default function PodcastHub() {
         messages: [{ role: 'user', content: `${prompts[mode]}\n\n${TIER_INSTRUCTION}` }],
         maxTokens: mode === 'deepdive' ? 1400 : 700,
       });
-      setPasteResult(capTierMarkers(result, 'reported')); // Step 0 level cap
+      const { text, report } = verifyCitations(capTierMarkers(result, 'reported'), referentsFrom({ sources: pasteUrl.trim() ? [{ url: pasteUrl.trim() }] : [], labels: pasteText.trim() ? ['pasted content', 'transcript'] : [] }));
+      setPasteResult(text); setPasteCites(report); // level cap + referent check
     } catch (e) {
       setPasteErr(e?.message || 'The AI providers were unavailable.');
     }
@@ -432,6 +441,7 @@ export default function PodcastHub() {
                   <>
                     <ReadAloud text={pasteResult} id={`pod-paste:${pasteMode}:${pasteResult.length}`} title="Podcast analysis" />
                     <MD text={pasteResult} color="var(--accent-text)" />
+                    <CitationLine report={pasteCites} />
                     {!pasteVaulted
                       ? <button type="button" onClick={() => { saveToVault(pasteUrl.trim() ? `[Podcast] ${pasteUrl.trim().slice(0, 60)}` : '[Podcast Notes] Paste Analysis', pasteResult); setPasteVaulted(true); }} className="pod-vault tap">
                           <Icon name="Landmark" aria-hidden="true" /> Save to Vault

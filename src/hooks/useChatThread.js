@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef } from 'react';
 import { callClaude, buildApiMessages, uid } from '../utils.js';
+import { capTierMarkers, verifyCitations, referentsFrom } from '../lib/rigor.js';
 import { saveSession, autoTitle } from '../lib/sessions.js';
 
 // Shared conversation primitive. Owns the message list, the input/attachment
@@ -58,14 +59,24 @@ export default function useChatThread({ maxTokens = 4096, stream = true, buildRe
       const req = (await buildRequest(history)) || {};
       const apiMessages = req.messages || await buildApiMessages(history);
       const onToken = stream ? (t) => setStreamText(s => s + t) : undefined;
+      let evidence = null;
       const reply = await callClaude({
         system: req.system,
         messages: apiMessages,
         maxTokens,
         searchEnabled: req.searchEnabled,
         onToken,
+        onSearch: (e) => { evidence = e; },
       });
-      const finalHistory = [...history, { role: 'assistant', content: reply }];
+      // A caller that asks for tiers opts into the citation check by returning
+      // `cite: { sources, labels }` — the level cap + referent check run on the
+      // stored reply, and the report rides on the message.
+      let content = reply, citations;
+      if (req.cite) {
+        const v = verifyCitations(capTierMarkers(reply, 'reported'), referentsFrom({ evidence, sources: req.cite.sources || [], labels: req.cite.labels || [] }));
+        content = v.text; citations = v.report;
+      }
+      const finalHistory = [...history, { role: 'assistant', content, ...(citations ? { citations } : {}) }];
       setMessages(finalHistory);
       persistThread(finalHistory);
     } catch (e) {

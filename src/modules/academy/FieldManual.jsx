@@ -5,10 +5,10 @@ import { SYSTEM_LEARNING } from '../../constants.js';
 import { LADDERS, getLadder } from '../../data/ladders/index.js';
 import { readLocal, writeThrough } from '../../lib/storage.js';
 import { recordAttempt, retrievalRecord } from '../../lib/protocol.js';
-import { RetrievalCheck, TestStateChip } from '../shared/Protocol.jsx';
+import { RetrievalCheck, TestStateChip, CitationLine } from '../shared/Protocol.jsx';
 import ReadAloud from '../shared/ReadAloud.jsx';
 import { logConcept } from '../../lib/graph.js';
-import { TIER_INSTRUCTION } from '../../lib/rigor.js';
+import { TIER_INSTRUCTION, capTierMarkers, verifyCitations, referentsFrom } from '../../lib/rigor.js';
 import MD from '../shared/MD.jsx';
 import Icon from '../shared/Icon.jsx';
 import DiagramBlock from '../shared/DiagramBlock.jsx';
@@ -706,7 +706,9 @@ function SocraticDrill({ ladder, level, onClose }) {
         maxTokens: 700, job: 'reason',
         onToken: (t) => setStream((s) => s + t),
       });
-      setMessages((m) => [...(first ? [] : m), { role: 'assistant', content: reply }]);
+      // Level cap + referent check: the examiner was given this pack's content only.
+      const { text, report } = verifyCitations(capTierMarkers(reply, 'reported'), referentsFrom({ labels: [ladder.title, level.title, ladder.subtitle, 'this level', 'the pack'] }));
+      setMessages((m) => [...(first ? [] : m), { role: 'assistant', content: text, citations: report }]);
     } catch (e) {
       setErr(e?.message || 'The AI providers were unavailable.');
     }
@@ -729,7 +731,7 @@ function SocraticDrill({ ladder, level, onClose }) {
               so empty only exists for the first frame before the call starts. */}
           {messages.map((m, i) => (
             <div key={i} className="fm-msg" data-role={m.role}>
-              {m.role === 'user' ? <div>{m.content}</div> : <MD text={m.content} color="var(--accent-text)" />}
+              {m.role === 'user' ? <div>{m.content}</div> : <><MD text={m.content} color="var(--accent-text)" /><CitationLine report={m.citations} /></>}
             </div>
           ))}
           {loading && stream && <div className="fm-msg"><MD text={stream + '▍'} color="var(--accent-text)" /></div>}

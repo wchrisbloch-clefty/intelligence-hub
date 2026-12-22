@@ -514,7 +514,7 @@ function notifyAuthExpired() {
 }
 
 // onSearch(evidence) — when searchEnabled, reports what web_search ACTUALLY did:
-//   { searches, results:[{url,title}], errors:[code] }. A reply with no results is
+//   { searches, results:[{url,title}], errors:[code], citations:[{url,title,citedText}] }. A reply with no results is
 //   model recall, whatever it says — callers must not tier it [reported].
 // The web_search path in /api/chat ALWAYS answers as SSE (Anthropic stream
 // passthrough), so a search call streams internally even without onToken. Before
@@ -552,7 +552,7 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
   const decoder = new TextDecoder();
   let buffer = '';
   let full = '';
-  const evidence = { searches: 0, results: [], errors: [] };
+  const evidence = { searches: 0, results: [], errors: [], citations: [] };
 
   const handleEvent = (raw) => {
     // Each SSE block may have multiple lines; we only care about `data:` JSON.
@@ -566,6 +566,11 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
         if (evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta') {
           full += evt.delta.text;
           onToken?.(evt.delta.text);
+        } else if (evt.type === 'content_block_delta' && evt.delta?.type === 'citations_delta') {
+          // The API's own span-level proof: a sentence in the answer tied to a
+          // retrieved URL. Stronger than matching URLs after the fact.
+          const c = evt.delta.citation;
+          if (c?.url) evidence.citations.push({ url: c.url, title: c.title || '', citedText: c.cited_text || '' });
         } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'server_tool_use' && evt.content_block.name === 'web_search') {
           evidence.searches += 1;
         } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'web_search_tool_result') {

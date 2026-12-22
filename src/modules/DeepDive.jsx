@@ -17,8 +17,8 @@ import { SectionSkeleton, SectionError, SectionEmpty } from './shared/SectionSta
 import MentalModelChip from './shared/MentalModelChip.jsx';
 import Icon from './shared/Icon.jsx';
 import ReadAloud from './shared/ReadAloud.jsx';
-import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
-import { capTierMarkers } from '../lib/rigor.js';
+import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment, CitationLine } from './shared/Protocol.jsx';
+import { capTierMarkers, verifyCitations, referentsFrom } from '../lib/rigor.js';
 import { groundingPrompt, groundingForDepth, groundingFrom, inventoryPrompt, assess, retrievalInstruction, splitRetrieval, streamBody, structurePrompt } from '../lib/protocol.js';
 import './deep-dive.css';
 
@@ -74,6 +74,7 @@ export default function DeepDive() {
       const groundBlock = gm ? `\n\nSOURCE MATERIAL THE USER SUPPLIED FROM THEIR OWN COPY (${gm.label} — first-hand, tier ${gm.tier}; ground your analysis in this and cite it):\n${userSrc.text}\n` : '';
       // Protocol: grounding anchor + territory (phase 2/3), the learner inventory
       // (reads the retrieval record — the loop), and retrieval items (phase 6).
+      let evidence = null; // what this pass's web_search actually returned
       const gp = groundingPrompt(targetDive.grounding);
       const inv = inventoryPrompt(assess({ subject: targetDive.topic }));
       const text = await callClaude({
@@ -84,14 +85,19 @@ export default function DeepDive() {
         maxTokens: 4096,
         onToken: (t) => setStream(s => s + t),
         onProvider: (p) => { provider = p; },
+        onSearch: (e) => { evidence = e; },
       });
       const split = splitRetrieval(text);
       // Step 0 — level cap on the STORED text: no primary text was retrieved, so
       // the ceiling is [reported] unless the user supplied their own copy.
       const ceiling = gm?.tier === 'verified' ? 'verified' : 'reported';
-      const body = capTierMarkers(split.body, ceiling);
+      // Level cap, then the referent check: every [reported: X] and [n] must point
+      // at this pass's search results, the dive's grounding sources, or the user's
+      // own material — otherwise it is model recall and drops to [inferred].
+      const { text: body, report: citations } = verifyCitations(capTierMarkers(split.body, ceiling),
+        referentsFrom({ evidence, sources: targetDive.grounding?.sources || [], labels: gm ? [gm.label, 'your copy', 'source material'] : [] }));
       const items = split.items;
-      const section = { id: uid(), title, kind, content: body, ceiling, sources: extractSources(body), provider, retrieval: { items, attempt: null }, createdAt: Date.now() };
+      const section = { id: uid(), title, kind, content: body, ceiling, citations, sources: extractSources(body), provider, retrieval: { items, attempt: null }, createdAt: Date.now() };
       // Stamp the prompt version so a dive built by an older prompt flags stale.
       const updated = addSection({ ...targetDive, ...stampVersion('deepDive') }, section);
       setDive(updated); refresh();
@@ -261,6 +267,7 @@ export default function DeepDive() {
               <SaveToNotes title={`${dive.topic} — ${s.title}`} content={s.content} source={{ title: dive.topic, tier: 'reported' }} label="Notes" />
             </div>
           </div>
+          <CitationLine report={s.citations} />
           <ReadAloud text={s.content} id={`dive:${dive.id}:${s.id}`} title={`${dive.topic} — ${s.title}`} />
           <MD text={s.content} color="var(--accent-text)" maxTier={s.ceiling || 'reported'} />
           {s.retrieval?.items?.length > 0 && (

@@ -4,8 +4,8 @@ import { callClaude, saveNotes, uid } from '../utils.js';
 import { SYSTEM_BASE } from '../constants.js';
 import { isPostCutoff } from '../lib/bookVerify.js';
 import { retrievalInstruction, splitRetrieval, retrievalRecord } from '../lib/protocol.js';
-import { AssessBlock, RetrievalCheck, TestStateChip, buildAssessment } from './shared/Protocol.jsx';
-import { TIER_INSTRUCTION, capTierMarkers } from '../lib/rigor.js';
+import { AssessBlock, RetrievalCheck, TestStateChip, buildAssessment, CitationLine } from './shared/Protocol.jsx';
+import { TIER_INSTRUCTION, capTierMarkers, verifyCitations, referentsFrom } from '../lib/rigor.js';
 import { USER_GROUNDING_TYPES, groundingTypeMeta } from '../lib/sourceGrounding.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
 import MD from './shared/MD.jsx';
@@ -146,6 +146,7 @@ function TalkCard({ talk, onSaveToVault }) {
   // Failure as STATE, not content (used to be written into `analysis`).
   const [err,       setErr]       = useState('');
   const [items,     setItems]     = useState([]);
+  const [cites,     setCites]     = useState(null);
   const [assessment, setAssessment] = useState(null);
   const tedSubject = `${talk.title} (${talk.speaker})`;
   const [attempt,   setAttempt]   = useState(() => retrievalRecord(tedSubject).attempts.find((a) => a.artifactId === `ted:${talk.title}`) || null);
@@ -162,17 +163,17 @@ function TalkCard({ talk, onSaveToVault }) {
       // it. The title/speaker/year are the metadata anchor; a post-cutoff talk
       // also gets a live web pass for the actual argument before we brief it.
       let webThesis = '';
+      let tedEv = null; // the thesis pass's web_search evidence
       if (isPostCutoff(String(talk.year))) {
         try {
-          let ev = null;
           webThesis = await callClaude({
-            onSearch: (e) => { ev = e; },
+            onSearch: (e) => { tedEv = e; },
             system: 'You retrieve the actual argument of one specific TED talk from current sources. Report only what is truly in THIS talk; if you cannot find it, reply exactly NOT FOUND.',
             messages: [{ role: 'user', content: `What is the actual core argument and structure of the TED talk "${talk.title}" by ${talk.speaker} (${talk.year})?` }],
             // searchEnabled is what retrieves — `job:'web'` alone is model recall.
             searchEnabled: true, job: 'web', maxTokens: 600,
           });
-          if (/^\s*NOT FOUND/i.test(webThesis) || !ev?.results?.length) webThesis = ''; // retrieval check
+          if (/^\s*NOT FOUND/i.test(webThesis) || !tedEv?.results?.length) { webThesis = ''; tedEv = null; } // retrieval check
         } catch { /* best-effort */ }
       }
       const gm = userSrc?.text ? groundingTypeMeta(userSrc.type) : null;
@@ -194,7 +195,11 @@ ${retrievalInstruction(3)}`;
       const reply = await callClaude({ system: SYSTEM_BASE, messages: [{ role: 'user', content: prompt }], maxTokens: 1000 });
       const split = splitRetrieval(reply);
       // Step 0 — level cap: [verified] only if the user pasted the talk's own transcript.
-      setAnalysis(capTierMarkers(split.body, gm?.tier === 'verified' ? 'verified' : 'reported')); setItems(split.items);
+      // Level cap, then the referent check: the talk's own metadata, the thesis
+      // pass's search results, and any transcript the user pasted.
+      const { text, report } = verifyCitations(capTierMarkers(split.body, gm?.tier === 'verified' ? 'verified' : 'reported'),
+        referentsFrom({ evidence: tedEv, labels: [talk.title, `${talk.speaker} TED talk`, 'ted.com', ...(gm ? [gm.label, 'transcript', 'your notes'] : [])] }));
+      setAnalysis(text); setCites(report); setItems(split.items);
       setAssessment(buildAssessment({ subject: tedSubject, gate: null, grounding: gm ? { kind: 'user', label: gm.label, tier: gm.tier } : webThesis ? { kind: 'web', detail: 'talk argument retrieved from web sources', tier: 'reported' } : { kind: 'none', detail: `Anchored on title/speaker/year only${isPostCutoff(String(talk.year)) ? '; the web pass found nothing' : ''} — the brief is model knowledge, tiered [inferred].` } }));
     } catch (e) {
       setErr(e?.message || 'The AI providers were unavailable.');
@@ -254,6 +259,7 @@ ${retrievalInstruction(3)}`;
               </div>
               {assessment && <AssessBlock assessment={assessment} />}
               {analysis && <div className="ted-state"><TestStateChip hasItems={items.length > 0} attempt={attempt} /></div>}
+              <CitationLine report={cites} />
               <MD text={analysis} color="var(--accent-text)" maxTier={userSrc?.text && groundingTypeMeta(userSrc.type).tier === 'verified' ? 'verified' : 'reported'} />
               {items.length > 0 && (
                 <RetrievalCheck items={items} subject={tedSubject} surface="ted" artifactId={`ted:${talk.title}`} source={talk.title}

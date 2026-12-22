@@ -173,6 +173,53 @@ check('MD caps everything at inferred when grounding earned nothing', !/data-tie
 const html3 = renderToStaticMarkup(h(AS, { text: `## A\n${forged}\n## B\nMore [verified].`, isMobile: false }));
 check('ArtifactSections (long artifacts) default-denies too', !/data-tier="verified"/.test(html3));
 
+// ── Citation check: strict referents (claim TRUTH, not just shape) ─────────
+const RG = await load('/src/lib/rigor.js');
+const evid = { searches: 1, results: [{ url: 'https://www.harpercollins.com/products/the-way-of-excellence', title: 'The Way of Excellence — HarperOne' }], errors: [], citations: [{ url: 'https://www.bradstulberg.com/book', title: 'Brad Stulberg — The Way of Excellence', citedText: '…' }] };
+const refs = RG.referentsFrom({ evidence: evid, labels: ['The Way of Excellence', 'HarperOne', 'publisher description'] });
+const guide = `## Core Thesis
+Excellence is a way of being [reported: HarperOne publisher description].
+## Key Frameworks
+**Groundedness** — stability before striving [reported: The Practice of Groundedness].
+**Master of Change** — rugged flexibility [reported: Master of Change (Stulberg, 2023)].
+**Pseudo-excellence** — the trap [reported: The Way of Excellence].
+Consistency beats intensity [reported].
+Evidence from the publisher [1] and the author's site [2], plus a study [3].
+## Sources
+[1] HarperOne — https://www.harpercollins.com/products/the-way-of-excellence
+[2] bradstulberg.com — the book page
+[3] Smith et al., Journal of Performance (2019)`;
+const v = RG.verifyCitations(guide, refs);
+console.log('\nCITATION LINE: ' + RG.citationLine(v.report));
+check('THE FOUNDING BUG: the author\'s EARLIER books ([reported: The Practice of Groundedness], [reported: Master of Change]) drop to [inferred]',
+  !/reported: The Practice of Groundedness|reported: Master of Change/.test(v.text) && v.report.downgraded.some((d) => /Practice of Groundedness/.test(d.label)) && v.report.downgraded.some((d) => /Master of Change/.test(d.label)));
+check('the downgrade carries the reason "model recall of …, not retrieved"', v.report.downgraded.some((d) => /model recall of "The Practice of Groundedness", not retrieved/.test(d.reason)));
+check('a [reported] naming the supplied publisher description is kept', /\[reported: HarperOne publisher description\]/.test(v.text));
+check('a [reported] naming THIS book is kept', /\[reported: The Way of Excellence\]/.test(v.text));
+check('a bare [reported] (no source named) drops to [inferred]', !/\[reported\]/.test(v.text) && v.report.downgraded.some((d) => d.label === '(no source named)'));
+check('[1] (a retrieved result) and [2] (an API citation\'s host) are kept', /publisher \[1\]/.test(v.text) && /site \[2\]/.test(v.text));
+check('[3] (never retrieved) is removed from the text and flagged in Sources', !/study \[3\]/.test(v.text) && /\[3\] Smith et al\., Journal of Performance \(2019\) — \*not retrieved \(model recall\)\*/.test(v.text));
+check('report counts: 8 checked, 4 confirmed, 4 downgraded (2 recalled books, 1 bare, 1 unretrieved [3])', v.report.checked === 8 && v.report.confirmed === 4 && v.report.downgraded.length === 4);
+const none = RG.verifyCitations('A [reported: Anything] claim [1].', []);
+check('no referents at all → every [reported] and [n] fails (strict, no exemptions)', /\[inferred\]/.test(none.text) && !/\[1\]/.test(none.text) && none.report.confirmed === 0);
+check('TIER_INSTRUCTION states the strict rule (recall of a named source → [inferred])', /recall from memory, even about a real, named source/.test(RG.TIER_INSTRUCTION));
+
+// citations_delta is captured as evidence
+{
+  const sseC = [
+    { type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 's', name: 'web_search', input: {} } },
+    { type: 'content_block_start', index: 1, content_block: { type: 'web_search_tool_result', content: [{ type: 'web_search_result', url: 'https://x.org/a', title: 'A' }] } },
+    { type: 'content_block_delta', index: 2, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', url: 'https://x.org/a', title: 'A', cited_text: 'the cited span' } } },
+    { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: 'Answer.' } },
+  ].map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
+  const rf = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (String(url).includes('/api/chat') ? new Response(sseC, { status: 200 }) : rf(url, init));
+  let ev2 = null;
+  await U.callClaude({ system: 's', messages: [{ role: 'user', content: 'q' }], searchEnabled: true, onToken: () => {}, onSearch: (e) => { ev2 = e; } });
+  globalThis.fetch = rf;
+  check('citations_delta captured as span-level evidence (url + cited_text)', ev2?.citations?.[0]?.url === 'https://x.org/a' && ev2.citations[0].citedText === 'the cited span');
+}
+
 // ── AA2: speakable ───────────────────────────────────────────────────────────
 const sp = SP.speakableSections('Intro [reported: Chip War].\n## Thesis\n**Bold** claim [inferred].\n| A | B |\n|---|---|\n| 1 | 2 |\n```mermaid\nflowchart TD\nA-->B\n```\n## Next\n- item [verified]');
 check('tier markers never reach speech', !sp.some((s) => /\[|reported|inferred|verified/.test(s.text)));
