@@ -64,8 +64,12 @@ function wkNotes(notes) {
 }
 
 export function buildWeeklyPrompt(ctx) {
-  const today = new Date().toISOString().slice(0, 10);
-  return `It's Friday (${today}). Generate CB's WEEKLY RECAP.
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  // The real weekday: a forced/manual run used to be told "It's Friday" whatever
+  // the day, so its header misdated itself (a Tuesday run read "Friday").
+  const weekday = now.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+  return `It's ${weekday} (${today}). Generate CB's WEEKLY RECAP.
 
 Here is CB's current state pulled from his Intelligence Hub:
 
@@ -162,7 +166,7 @@ function moNotes(notes) {
 
 export function buildMonthlyPrompt(ctx) {
   const today = new Date().toISOString().slice(0, 10);
-  return `It's the 1st of the month (${today}). Generate CB's MONTHLY REVIEW —
+  return `Today is ${today}. Generate CB's MONTHLY REVIEW —
 a deep, decisive profile update. Ground everything in CB's actual data below.
 
 ═══ LEARNING GRAPH ═══
