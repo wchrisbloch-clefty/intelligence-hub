@@ -42,5 +42,26 @@ check('empty 200 carries the raw upstream body', /upstream=\{"choices"/.test(d))
 
 check('health declares web is a routing label, not retrieval', /routing label only/.test(JOB_CAPABILITIES.web));
 
+// ── Storage failure evidence (credentialShape) — the value never appears ──────
+process.env.SUPABASE_URL ||= ''; // _lib.js reads env lazily; import is side-effect free
+const { credentialShape } = await import('../api/_lib.js');
+const URL_OK = 'https://ujywrlbuwecitwkvzohb.supabase.co';
+// The project's PUBLIC anon key (already in the repo) — the classic wrong-key paste.
+const ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVqeXdybGJ1d2VjaXR3a3Z6b2hiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQyNzAwMjUsImV4cCI6MjEwOTg0NjAyNX0.89-ZeBmzPUDc0rbX5GrynsJBSEOBRjB36IfbqZC4E-g';
+const a1 = credentialShape(URL_OK, ANON);
+console.log('\nanon key pasted as service role →', JSON.stringify(a1));
+check('legacy JWT: role decoded — anon pasted where service_role belongs is visible', a1.keyClass.startsWith('eyJ') && a1.jwtRole === 'anon');
+check('legacy JWT: project ref matches the URL', a1.keyMatchesProject === true && a1.urlProjectRef === 'ujywrlbuwecitwkvzohb');
+const a2 = credentialShape(URL_OK + ' ', 'sb_secret_abcdefghijklmnop\n');
+console.log('secret key with a pasted newline →', JSON.stringify(a2));
+check('trailing whitespace on the key is flagged', a2.keyWhitespace.trailing === true && a2.keyClass === 'sb_secret_' && a2.keyLength === 27);
+check('whitespace on the URL is flagged', a2.urlWhitespace === true);
+check('publishable key flagged as the wrong class', /WRONG/.test(credentialShape(URL_OK, 'sb_publishable_xyz').keyClass));
+check('unrecognized + missing classes', credentialShape(URL_OK, 'abc123').keyClass === 'unrecognized' && credentialShape(URL_OK, undefined).keyClass === 'missing');
+const other = credentialShape('https://hmblakpkglbkyhaghltz.supabase.co', ANON);
+check('a key from a DIFFERENT project is flagged (keyMatchesProject false)', other.keyMatchesProject === false);
+const dump = JSON.stringify([a1, a2, other]);
+check('no diagnostic ever contains the key value', !dump.includes(ANON.split('.')[2]) && !dump.includes('abcdefghijklmnop') && !dump.includes(ANON.split('.')[1]));
+
 console.log(`\n${fails ? `${fails} FAILED` : 'ALL PASS'}`);
 process.exit(fails ? 1 : 0);
