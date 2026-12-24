@@ -12,12 +12,35 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiO
 // → { state:'verified+contents'|'verified-exists-only'|'unverified', toc:[...]|null,
 //     source, sourceLabel, tier, record, attempts } — or null if the function is
 //     unreachable (the caller logs that as an `unavailable` attempt and carries on).
-export async function groundBook({ title, author = '', publisher = '', catalogVerified = false, refresh = false }, timeoutMs = 90000) {   // OL + LoC + OPAC catalogs run in parallel; publisher pass only on a miss
+// AA-2: does the deployed function honour cacheOnly? Asked once per session with a
+// probe that an older build rejects (400) WITHOUT reading the cache or spending
+// quota. Only a confirmed build is ever sent cacheOnly — an older build would
+// treat a cache miss as a full paid lookup.
+let cacheOnlyProbe = null;
+export function supportsCacheOnly() {
+  if (!cacheOnlyProbe) {
+    cacheOnlyProbe = fetch(`${SUPABASE_URL}/functions/v1/ground-book`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY },
+      body: JSON.stringify({ probe: 'cacheOnly' }),
+      signal: AbortSignal.timeout(15000),
+    }).then(async (r) => r.ok && (await r.json())?.cacheOnlySupported === true).catch(() => false);
+  }
+  return cacheOnlyProbe;
+}
+
+// Read-only: the cached result for a book, or { cacheMiss:true }. Never spends.
+export async function groundBookCached({ title, author = '' }) {
+  if (!(await supportsCacheOnly())) return { unsupported: true };
+  return groundBook({ title, author, cacheOnly: true }, 20000);
+}
+
+export async function groundBook({ title, author = '', publisher = '', catalogVerified = false, refresh = false, cacheOnly = false }, timeoutMs = 90000) {   // OL + LoC + OPAC catalogs run in parallel; publisher pass only on a miss
   try {
     const r = await fetch(`${SUPABASE_URL}/functions/v1/ground-book`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY },
-      body: JSON.stringify({ title, author, publisher, catalogVerified, refresh }),
+      body: JSON.stringify({ title, author, publisher, catalogVerified, refresh, ...(cacheOnly ? { cacheOnly: true } : {}) }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!r.ok) return { unreachable: true, status: r.status };

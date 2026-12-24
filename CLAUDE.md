@@ -176,6 +176,48 @@ deployed on Vercel. Single user (CB).
   sections, remembers position on `aether_readaloud_v1`. iOS: first `speak()`
   happens synchronously inside the tap; pause = cancel-and-remember.
 
+## Batch AA-2 — guides that can't lose their honesty layer
+
+- **A long guide is generated in PARTS** (`src/lib/guideAssembly.js`, BookClub
+  `generateGuide`). The FRAME (thesis, frameworks, scenarios, prompts, field
+  summary, the depth's rigor sections, Sources/Evidence, the retrieval items) is
+  one call, generated FIRST; the chapter walk is separate calls of ≤ `CHUNK_MAX`
+  (12) chapters grouped by the TOC's own Parts (`chunkChapters`). Measured on the
+  K1 guides: a chapter entry costs 536–756 chars, the frame 13–16k — one 6k-token
+  call held NSD's 10 chapters, overflowed on Excellence's 19 (cards cut) and cut
+  Chip War's 54 mid-sentence (honesty sections never written).
+- **Incomplete is a state, never silent.** `callClaude({ onStop })` reports the
+  stop reason (`message_delta`; fallbacks normalised by `normStop` in
+  `api/_providers.js` and re-emitted by `fakeStream`). `assessCompleteness` flags a
+  `max_tokens` stop, a missing required section (`requiredSections(depth)`),
+  missing chapters, no retrieval items, or a mid-sentence ending; the guide is
+  saved with `incomplete` and renders a "Generation incomplete" banner.
+- **Save before anything else.** `persistGuide` runs right after assembly — before
+  `generateReadNext` — and merges into the SERVER map + `guidesRef` (latest), not
+  the closure snapshot. Chip War was saved on 24 Dec (its framework concept was
+  logged, which happens only after the save) and erased by NSD's save from a stale
+  map. Chapter dives use the same merge.
+- **Per-chapter tiers are enforced by code** (`enforceChapterTiers`): the heading
+  carries the TOC's structure tier; the chapter BODY is capped to `[inferred]`
+  (verified only with the reader's own text) and gets `[inferred]` if unmarked.
+- **"What This Guide Is Built On" is written by code** (`availabilityNote`) from
+  the grounding record; model-written provenance notes are stripped
+  (`stripModelProvenanceNotes`). A TOC says "titles and order only".
+- **`verifyCitations` checks every Sources ENTRY** (numbered or bulleted), and all
+  regions after Sources too. An entry not in the evidence renders
+  "— *not retrieved (model recall)*" (kind `source`). It checks the REFERENT, not
+  the attribution: a wrong year on a recalled source (K&T 1974 for loss aversion)
+  is caught only because the source was never retrieved, not because the year is
+  wrong.
+- **Graph labels are cleaned at the writer** (`cleanConceptLabel`: tier markers,
+  enumeration, emphasis); `pruneJunkConcepts` also MERGES dirty spellings into
+  the clean concept. "CB's Worked Example" / "Review Horizon" are junk.
+- **Cached TOCs apply on library load, read-only** — `groundBookCached` probes the
+  deployed ground-book for `cacheOnly` support first (an older build rejects the
+  probe as 400 without touching the cache or quota) and only then sends
+  `cacheOnly`; a miss never reaches the quota gate.
+- `node scripts/guide-fixtures.mjs` covers all of the above.
+
 ## Batch Z-2 — the gates are now at zero (keep them there)
 
 - **Every module is on co-located CSS** (`<module>.css`, module-prefixed classes).

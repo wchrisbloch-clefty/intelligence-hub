@@ -6,7 +6,7 @@ Extreme Ownership (Willink) · Chip War (Miller) · The New Map (Yergin) · Winn
 Never Split the Difference (Voss) · The Tipping Point (Gladwell) · Greenlights (McConaughey) ·
 Fortitude (Crenshaw) · The Coffee Bean (Gordon) · The Essays of Warren Buffett ·
 7 Habits (Covey) · Tools of Titans (Ferriss) · Transfluence (Rakowich) · Influence (Cialdini) ·
-The Snowball Effect · The Power of Positive Leadership (Gordon) · A Life Well Played (Palmer) ·
+The Snowball: Warren Buffett and the Business of Life (Schroeder) · The Power of Positive Leadership (Gordon) · A Life Well Played (Palmer) ·
 The Laws of Human Nature (Greene) · Man's Search for Meaning (Frankl) ·
 Thinking, Fast and Slow (Kahneman)
 

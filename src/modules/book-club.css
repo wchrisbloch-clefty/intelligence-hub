@@ -278,3 +278,9 @@ textarea.bc-input { resize: vertical; }
 .bc-toc-part-label { font-size: 10px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: var(--text-tertiary); margin-right: 6px; }
 .bc-toc-matter { padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); color: var(--text-subtle);
   font-style: italic; line-height: var(--lh-tight); overflow-wrap: anywhere; }
+
+/* AA-2: incomplete-generation banner. Tokens only. */
+.bc-incomplete { border: 1px solid var(--caution); border-radius: var(--radius-md); padding: 10px 14px; margin: 10px 0; background: var(--surface); min-width: 0; }
+.bc-incomplete-head { display: flex; align-items: center; gap: 6px; font-weight: 700; color: var(--caution); font-size: var(--fs-sm); }
+.bc-incomplete-list { margin: 6px 0 10px; padding-left: 18px; font-size: var(--fs-sm); color: var(--text-muted); line-height: var(--lh-ui); }
+.bc-incomplete-list li { overflow-wrap: anywhere; }

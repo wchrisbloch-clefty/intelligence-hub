@@ -41,7 +41,7 @@ export const KNOWN_BOOKS = [
   { title: "Tools of Titans", author: "Tim Ferriss", type: "business", color: T.textSecondary },
   { title: "Transfluence", author: "Walt Rakowich", type: "leadership", color: T.textSecondary },
   { title: "Influence", author: "Robert Cialdini", type: "negotiation", color: T.textSecondary },
-  { title: "The Snowball Effect", author: "Alice Schroeder", type: "business", color: T.textSecondary },
+  { title: "The Snowball: Warren Buffett and the Business of Life", author: "Alice Schroeder", type: "business", color: T.textSecondary },
   { title: "Power of Positive Leadership", author: "Jon Gordon", type: "leadership", color: T.textSecondary },
   { title: "A Life Well Played", author: "Arnold Palmer", type: "memoir", color: T.textSecondary },
   { title: "Laws of Human Nature", author: "Robert Greene", type: "negotiation", color: T.textSecondary },

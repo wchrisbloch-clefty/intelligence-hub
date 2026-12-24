@@ -32,9 +32,12 @@ function writeEvent(res, obj) { res.write(`data: ${JSON.stringify(obj)}\n\n`); }
 // Emit a non-streaming provider's text over the SSE contract the client already
 // parses (content_block_delta + a final provider event), so a provider that
 // can't stream still works instead of failing.
-function fakeStream(res, { text, provider, model }) {
+function fakeStream(res, { text, provider, model, stopReason }) {
   sseHeaders(res);
   writeEvent(res, { type: 'content_block_delta', delta: { type: 'text_delta', text } });
+  // Same event Claude's own stream carries, so a truncated fallback reply is
+  // detectable on the client too (AA-2).
+  if (stopReason) writeEvent(res, { type: 'message_delta', delta: { stop_reason: stopReason } });
   writeEvent(res, { type: 'provider', provider, model });
   res.write('data: [DONE]\n\n');
   res.end();
@@ -119,7 +122,7 @@ export default async function handler(req, res) {
     const fn = PROVIDERS[key];
     if (!fn) continue;
     const r = await fn({ system, messages, maxTokens: max_tokens, timeout });
-    if (r && r.text) return res.status(200).json({ text: r.text, provider: r.provider, model: r.model });
+    if (r && r.text) return res.status(200).json({ text: r.text, provider: r.provider, model: r.model, stopReason: r.stopReason || null });
     attempts.push(r || { provider: key, status: null, detail: 'unknown failure' });
   }
   logCascadeFailure(job, attempts);
