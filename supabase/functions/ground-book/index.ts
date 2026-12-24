@@ -380,6 +380,10 @@ Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') return withCors(json(405, { error: 'POST only' }));
   let body: any = {};
   try { body = await req.json(); } catch { return withCors(json(400, { error: 'JSON body required', code: 'bad_request' })); }
+  // AA-2 capability probe: lets the client learn this build honours cacheOnly
+  // BEFORE sending it. An older build rejects the probe as bad_title (400) without
+  // touching the cache, the quota or any fetch — so probing can never spend.
+  if (body?.probe === 'cacheOnly') return withCors(json(200, { cacheOnlySupported: true }));
   const rawTitle = typeof body?.title === 'string' ? body.title.trim() : '';
   const rawAuthor = typeof body?.author === 'string' ? body.author.trim() : '';
   const rawPublisher = typeof body?.publisher === 'string' ? body.publisher.trim() : '';
@@ -406,6 +410,10 @@ Deno.serve(async (req: Request) => {
       }
     } catch { /* cache unreadable → fall through to the quota gate */ }
   }
+  // AA-2: cacheOnly — BookClub applies already-cached TOCs to every book on library
+  // load. A miss returns immediately and NEVER reaches the quota gate or a fetch:
+  // 13 usable TOCs sat cached for weeks because the lookup ran only on book OPEN.
+  if (body.cacheOnly) return withCors(json(200, { cacheMiss: true, state: null, toc: null }));
   const quota = await consumeQuota();
   if (!quota.ok) return withCors(json(quota.status!, quota.body));
 

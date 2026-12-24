@@ -83,6 +83,16 @@ export function emptyDetail(d, { finish, usage } = {}) {
   return parts.join(' · ');
 }
 
+// One vocabulary for "why did the reply end" across vendors, so a truncated reply
+// is detectable whichever provider answered: 'max_tokens' = cut off at the limit.
+export function normStop(r) {
+  const s = String(r || '').toLowerCase();
+  if (!s) return null;
+  if (s === 'length' || s === 'max_tokens') return 'max_tokens';
+  if (s === 'stop' || s === 'end_turn' || s === 'stop_sequence') return 'end_turn';
+  return s;
+}
+
 // ── message/system normalization ─────────────────────────────────────────────
 // chat.js `system` may be a string or { cached, dynamic }; `messages` are
 // Anthropic-shaped (content is a string or an array of blocks). Non-Anthropic
@@ -155,7 +165,7 @@ async function openaiChat({ url, key, model, provider, system, messages, maxToke
     const d = await r.json();
     const text = d?.choices?.[0]?.message?.content?.trim();
     return text
-      ? { ok: true, text, provider, model, timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
+      ? { ok: true, text, provider, model, stopReason: normStop(d?.choices?.[0]?.finish_reason), timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
       : { ok: false, provider, status: r.status, detail: emptyDetail(d, { finish: d?.choices?.[0]?.finish_reason, usage: d?.usage }), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   } catch (e) {
     return { ok: false, provider, status: null, detail: `network/timeout (${e?.name || 'error'}: ${e?.message || ''})`.trim(), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
@@ -191,7 +201,7 @@ async function gemini({ system, messages, maxTokens, timeout }) {
     const d = await r.json();
     const text = d?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('').trim();
     return text
-      ? { ok: true, text, provider: 'Gemini', model, timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
+      ? { ok: true, text, provider: 'Gemini', model, stopReason: normStop(d?.candidates?.[0]?.finishReason), timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
       : { ok: false, provider: 'Gemini', status: r.status, detail: emptyDetail(d, { finish: d?.candidates?.[0]?.finishReason || d?.promptFeedback?.blockReason, usage: d?.usageMetadata }), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   } catch (e) {
     return { ok: false, provider: 'Gemini', status: null, detail: `network/timeout (${e?.name || 'error'}: ${e?.message || ''})`.trim(), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
@@ -223,7 +233,7 @@ async function claude({ system, messages, maxTokens, timeout }) {
     const d = await r.json();
     const text = (d?.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
     return text
-      ? { ok: true, text, provider: 'Claude', model: CLAUDE_MODEL, timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
+      ? { ok: true, text, provider: 'Claude', model: CLAUDE_MODEL, stopReason: normStop(d?.stop_reason), timeoutBudgetMs: budget, durationMs: Date.now() - t0 }
       : { ok: false, provider: 'Claude', status: r.status, detail: emptyDetail(d, { finish: d?.stop_reason, usage: d?.usage }), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };
   } catch (e) {
     return { ok: false, provider: 'Claude', status: null, detail: `network/timeout (${e?.name || 'error'}: ${e?.message || ''})`.trim(), timeoutBudgetMs: budget, durationMs: Date.now() - t0 };

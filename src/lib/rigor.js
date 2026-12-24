@@ -146,59 +146,82 @@ export function matchesReferent(cite, referents) {
   return false;
 }
 
-// Parse a model-written SOURCES / References list into { n → line }.
-function sourcesList(text) {
-  const m = String(text || '').search(/(^|\n)\s*#{0,3}\s*(sources|references)\b/i);
-  if (m === -1) return { start: -1, map: {} };
+// Locate the model-written SOURCES / References section: [start, end) of the
+// section (end = the next ## heading or end of text) and its numbered map.
+function sourcesSection(text) {
+  const t = String(text || '');
+  const m = /(^|\n)(\s*#{1,3}\s*(?:sources|references)\b[^\n]*)\n/i.exec(t);
+  if (!m) return { start: -1, end: -1, map: {} };
+  const start = m.index + m[1].length;
+  const afterHead = start + m[2].length + 1;
+  const next = t.slice(afterHead).search(/\n#{1,3}\s/);
+  const end = next === -1 ? t.length : afterHead + next + 1;
   const map = {};
-  // slice(m) may start with the newline before the heading — drop it, then skip
-  // the heading line itself (it would otherwise read as the list's end).
-  for (const line of text.slice(m).replace(/^\n/, '').split('\n').slice(1)) {
-    if (/^\s*#{1,3}\s/.test(line)) break;
+  for (const line of t.slice(afterHead, end).split('\n')) {
     const n = (line.match(/^\s*\[?(\d{1,2})[\].):]/) || [])[1];
     if (n) map[n] = line;
   }
-  return { start: m, map };
+  return { start, end, afterHead, map };
 }
+
+const ENTRY = /^\s*(?:[-*•]|\[?\d{1,2}[\].):])\s+/;
+const entryText = (line) => line.replace(ENTRY, '').replace(/\*\*?|__?/g, '').trim();
 
 export function verifyCitations(text, referents = []) {
   const src = String(text || '');
   const report = { checked: 0, confirmed: 0, downgraded: [], at: Date.now() };
-  const { start, map } = sourcesList(src);
-  let body = start === -1 ? src : src.slice(0, start);
-  let tail = start === -1 ? '' : src.slice(start);
+  const sec = sourcesSection(src);
+  // Three regions: before Sources, the Sources section, after it (deep guides put
+  // Lineage / Where This Breaks Down AFTER Sources — those were once unchecked).
+  let before = sec.start === -1 ? src : src.slice(0, sec.start);
+  let sources = sec.start === -1 ? '' : src.slice(sec.start, sec.end);
+  let after = sec.start === -1 ? '' : src.slice(sec.end);
 
-  // 1. [reported: X] / bare [reported]
-  body = body.replace(/\[reported(?::\s*([^\]]*))?\]/gi, (full, x) => {
+  // 1. [reported: X] / bare [reported]  — in every region but the Sources list.
+  const checkReported = (t) => t.replace(/\[reported(?::\s*([^\]]*))?\]/gi, (full, x) => {
     report.checked += 1;
     const name = (x || '').trim();
     if (name && matchesReferent(name, referents)) { report.confirmed += 1; return full; }
     report.downgraded.push({ kind: 'reported', label: name || '(no source named)', reason: name ? `model recall of "${name}", not retrieved` : 'reported with no named source' });
     return '[inferred]';
   });
+  before = checkReported(before); after = checkReported(after);
 
-  // 2. [n] citations against the model's own SOURCES list → the evidence.
+  // 2. [n] citations → the model's own numbered Sources entry → the evidence.
   const verdict = {};
-  body = body.replace(/\[(\d{1,2})\](?!\()/g, (full, n) => {
+  const checkCites = (t) => t.replace(/\[(\d{1,2})\](?!\()/g, (full, n) => {
     if (!(n in verdict)) {
       report.checked += 1;
-      const line = map[n];
-      const ok = !!line && matchesReferent(line.replace(/^\s*\[?\d{1,2}[\].):]\s*/, ''), referents);
+      const line = sec.map[n];
+      const ok = !!line && matchesReferent(entryText(line), referents);
       verdict[n] = ok;
       if (ok) report.confirmed += 1;
-      else report.downgraded.push({ kind: 'cite', label: `[${n}]${line ? ` ${line.replace(/^\s*\[?\d{1,2}[\].):]\s*/, '').slice(0, 80)}` : ''}`, reason: line ? 'cited source not among the retrieved results' : 'citation number with no source behind it' });
+      else report.downgraded.push({ kind: 'cite', label: `[${n}]${line ? ` ${entryText(line).slice(0, 80)}` : ''}`, reason: line ? 'cited source not among the retrieved results' : 'citation number with no source behind it' });
     }
     return verdict[n] ? full : '';
   });
-  if (tail) {
-    tail = tail.split('\n').map((line) => {
+  before = checkCites(before); after = checkCites(after);
+
+  // 3. Every Sources ENTRY (numbered or bulleted) against the evidence. A
+  //    formatted bibliography reads as verified scholarship; an entry that was
+  //    not retrieved is marked so in the rendered list. Numbered entries already
+  //    judged by step 2 reuse that verdict (counted once).
+  if (sources) {
+    sources = sources.split('\n').map((line) => {
+      if (!ENTRY.test(line)) return line;
       const n = (line.match(/^\s*\[?(\d{1,2})[\].):]/) || [])[1];
-      if (!n || !(n in map)) return line;
-      const ok = verdict[n] ?? matchesReferent(line.replace(/^\s*\[?\d{1,2}[\].):]\s*/, ''), referents);
+      let ok;
+      if (n && n in verdict) ok = verdict[n];
+      else {
+        report.checked += 1;
+        ok = matchesReferent(entryText(line), referents);
+        if (ok) report.confirmed += 1;
+        else report.downgraded.push({ kind: 'source', label: entryText(line).slice(0, 90), reason: 'Sources entry not among what was retrieved or supplied — model recall' });
+      }
       return ok ? line : `${line} — *not retrieved (model recall)*`;
     }).join('\n');
   }
-  return { text: body.replace(/ {2,}/g, ' ') + tail, report };
+  return { text: (before + sources + after).replace(/ {2,}/g, ' '), report };
 }
 
 // One line for the artifact: "6 of 9 citations confirmed against retrieval; 3 downgraded — …"

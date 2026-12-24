@@ -10,7 +10,7 @@ import { loadIndex as loadDiveIndex } from '../lib/deepdives.js';
 import { toVerifiedRecord, isPostCutoff, searchBooks, mainTitle, verifyBookCached, hydrateVerifyCache } from '../lib/bookVerify.js';
 import { retrieveTOC, parseTOC, groundingTier, groundingTypeMeta } from '../lib/sourceGrounding.js';
 import { typeTOC, chaptersOnly, chapterKey, breakdown, usableEntries } from '../lib/tocTypes.js';
-import { groundBook } from '../lib/groundBook.js';
+import { groundBook, groundBookCached } from '../lib/groundBook.js';
 import SourceGrounding from './shared/SourceGrounding.jsx';
 import BookSuggest from './shared/BookSuggest.jsx';
 import { stampVersion, isStale, versionLabel, PROMPT_VERSION } from '../lib/promptVersion.js';
@@ -37,6 +37,7 @@ import MentalModelChip from './shared/MentalModelChip.jsx';
 import { ProtocolGate, AssessBlock, RetrievalCheck, TestStateChip, buildAssessment, CitationLine } from './shared/Protocol.jsx';
 import ReadAloud from './shared/ReadAloud.jsx';
 import { splitRetrieval, streamBody, retrievalInstruction, inventoryPrompt, assess } from '../lib/protocol.js';
+import { chunkChapters, enforceChapterTiers, assembleGuide, availabilityNote, assessCompleteness } from '../lib/guideAssembly.js';
 import './book-club.css';
 
 const STUDY_MODES = [
@@ -165,6 +166,8 @@ function buildStudyContext() {
 // Layer 3 gate for the study guide: what the BOOK is about (title, author,
 // description, retrieved thesis, chapters) decides whether any personal section
 // is added — never the reader's wishes. Disabled in Batch Z → always ''.
+const TOC_APPLY_SESSION = { current: false }; // AA-2: cached-TOC apply runs once per session
+
 export function guidePersonalSection(book, grounding = {}) {
   const material = [grounding.fullTitle || book?.title, book?.author, grounding.description, grounding.webThesis,
     ...(Array.isArray(grounding.tocChapters) ? grounding.tocChapters : [])].filter(Boolean).join(' ');
@@ -181,7 +184,10 @@ export function guidePersonalSection(book, grounding = {}) {
 // which is the thing the user actually wants and is impossible without structure.
 // `personal` is the Layer-3 closing-section instruction from personalSectionPrompt
 // — '' unless selectDomains() matched (and Layer 3 is disabled in Batch Z).
-export const buildGuidePrompt = (b, lensClause, personal = '', grounding = {}, depth = 'deep') => {
+// opts.frameOnly (AA-2): with a TOC, the chapter walk is generated separately in
+// chunks (guideAssembly.chunkChapters) so a long book can't truncate the frame —
+// the honesty sections and the retrieval items — out of existence.
+export const buildGuidePrompt = (b, lensClause, personal = '', grounding = {}, depth = 'deep', opts = {}) => {
   const title = grounding.fullTitle || b.title;
   const chapters = Array.isArray(grounding.tocChapters) ? grounding.tocChapters : [];
   // L5b: usable = ≥3 chapters, or exactly 2 clean top-level units (the same rule as retrieval).
@@ -224,7 +230,14 @@ export const buildGuidePrompt = (b, lensClause, personal = '', grounding = {}, d
       ? `\n════ GROUNDING STATE ════\nThis book EXISTS — verified against ${catalog}${grounding.publishedDate ? ` (published ${grounding.publishedDate})` : ''}. Its CONTENTS could not be retrieved. Write from general knowledge, mark every framework \`[inferred]\`, and open the Core Thesis by stating the book is confirmed to exist but its contents could not be retrieved. You may say you could not RETRIEVE the contents — NEVER say or imply the book does not exist, is unpublished, or is not in publication records. It is confirmed real. (The reader can paste its table of contents to get a chapter-by-chapter guide.)\n═════════════════════════\n`
       : `\n════ GROUNDING STATE ════\nThis title could NOT be confirmed against a book catalog and its contents were not retrieved. Write cautiously from general knowledge, mark every framework \`[inferred]\`, and open by stating you could not verify this specific title. Say only that you could not VERIFY or RETRIEVE it — NEVER assert it does not exist (absence from your knowledge is not evidence of non-existence).\n═════════════════════════\n`;
   // Chapter-anchored body when a TOC is present; framework-based otherwise.
-  const bodySections = hasTOC
+  const bodySections = hasTOC && opts.frameOnly
+    ? `## Core Thesis
+The book's central argument in one tight paragraph, grounded in the material above.
+(The chapter-by-chapter walk is written separately — do NOT write a Chapter Guide section.)
+## Key Frameworks
+The 3–5 through-line frameworks that span the chapters (name the chapters each one runs through). Put EACH on its own line as \`**Name** — \` one-line essence, then a **Disconfirming signal:** — one concrete thing a practitioner would OBSERVE if it's failing, plus a review horizon (metric or date).
+${tierRule}`
+    : hasTOC
     ? `## Core Thesis
 The book's central argument in one tight paragraph, grounded in the material above.
 ## Chapter Guide
@@ -249,8 +262,30 @@ ${bodySections}
 ## Field Summary
 A one-page, scannable field summary — the whole book in bullets to reread in two minutes.
 ${rigor ? `\n${rigor}\n` : ''}${personal ? `\n${personal}\n` : ''}
+Do NOT write any note about what grounding or sources this guide was built from ("transparency note", "availability", "source integrity", "primary anchor") — the app writes that section itself from the grounding record. In Sources, list only what is actually in the GROUNDING above; anything else you name is recall and must be tagged [inferred] where it is used.
 ${VOICE}
 Then output a line containing only ---CARDS--- and, after it, ONLY a JSON array of 6 to 8 RETRIEVAL-PRACTICE items: [{"front":"question","back":"answer"}]. Each question must make the reader PRODUCE the answer from memory (recall or application — never yes/no, never recognition); cover each key framework at least once. The reader attempts these inline right after reading. Output the ---CARDS--- marker and the array even if the guide ran long. No prose after the marker.`;
+};
+
+// One chunk of the chapter walk (AA-2). The STRUCTURE (titles, order, Part) is
+// given; the SUBSTANCE of each chapter is model knowledge unless the reader
+// supplied the text — and the code enforces that split on the output
+// (guideAssembly.enforceChapterTiers), so the TOC's provenance can never cover
+// chapter analysis it never supported.
+export const buildChapterChunkPrompt = (b, grounding, chunk, lensClause, { index = 0, count = 1, hasParts = false } = {}) => {
+  const title = grounding.fullTitle || b.title;
+  const list = chunk.chapters.map((c) => `Ch. ${c.n}. ${c.title}`).join('\n');
+  const partHead = chunk.part ? `${chunk.part.label} — ${chunk.part.title}` : '';
+  const userText = grounding.userMaterial ? `\nSOURCE MATERIAL THE READER TYPED FROM THEIR OWN COPY (${grounding.userMaterialLabel || 'excerpt/notes'}):\n${grounding.userMaterial}\n` : '';
+  return `Write part ${index + 1} of ${count} of the CHAPTER GUIDE for "${title}"${b.author ? ` by ${b.author}` : ''}.
+${SUBJECT_FIDELITY}
+${grounding.description ? `PUBLISHER DESCRIPTION (secondary):\n${grounding.description}\n` : ''}${grounding.webThesis ? `RETRIEVED THESIS & STRUCTURE (web):\n${grounding.webThesis}\n` : ''}${userText}
+These chapters, IN THIS ORDER — cover every one, and only these:
+${partHead ? `${partHead}\n` : ''}${list}
+
+Format: ${partHead && hasParts ? `start with \`### ${partHead}\`, then ` : ''}give each chapter a \`${hasParts ? '####' : '###'} Ch. N. <title>\` heading. Under it, 2–4 sentences: its core argument, the key framework(s) it introduces (**bold** each name), and one worked example from the book's own world. ${lensClause}
+Tiering: the chapter TITLE and ORDER come from the table of contents; what the chapter ARGUES is ${grounding.userMaterial ? 'drawn from the reader\'s copy only where you cite it — everything else is' : ''} your knowledge of the book, NOT retrieved text — end each chapter's paragraph with \`[inferred]\`. Never tag chapter substance [reported] or [verified]. Do not write a Sources section, a note, or anything after the last chapter.
+${VOICE}`;
 };
 
 // A single-chapter deep dive. Structure (the chapter title + its order) is as
@@ -364,6 +399,7 @@ export default function BookClub() {
   // Generated study guides, keyed by book id, so a guide is never lost on refresh
   // (regenerable, but persisted). { [bookId]: { bookId, bookTitle, lens, provider, body, cards, createdAt } }
   const [guides, setGuides] = useState(() => readLocal(STUDY_GUIDES_KEY, {}));
+  const guidesRef = useRef(guides); guidesRef.current = guides; // latest map for async saves (AA-2)
   const [guideErr, setGuideErr] = useState('');
   const [guideLens, setGuideLens] = useState('both'); // lens the displayed guide was generated with
   // Epistemic depth for the guide — binds to the shared rigor layer. Default deep
@@ -376,6 +412,7 @@ export default function BookClub() {
   const [pruned, setPruned] = useState([]); // junk concepts swept from the graph on mount (reported once)
   // Per-chapter deep dives + read/dived progress, keyed by book id.
   const [chapterDives, setChapterDives] = useState(() => readLocal(CHAPTER_DIVES_KEY, {}));
+  const divesRef = useRef(chapterDives); divesRef.current = chapterDives; // latest map for async saves (AA-2)
   const [chapterProgress, setChapterProgress] = useState(() => readLocal(CHAPTER_PROGRESS_KEY, {}));
   const [openChapter, setOpenChapter] = useState(null);   // chapterKey currently expanded
   const [chapterLoading, setChapterLoading] = useState(null); // chapterKey generating
@@ -453,11 +490,12 @@ export default function BookClub() {
       // generations ("What it is", "Worked Example") so it stops feeding back into
       // study-guide context as fake tracked skills. Report what it removed.
       try {
-        const { removed } = await pruneJunkConcepts();
-        // Report what the sweep actually removed — both in-app (banner) and to the
-        // console, so a residual junk concept can be traced on the next run.
-        console.info('[graph] pruneJunkConcepts removed:', removed && removed.length ? removed : '(nothing)');
-        if (!cancelled && removed && removed.length) setPruned(removed);
+        const { removed = [], merged = [] } = await pruneJunkConcepts();
+        // Report what the sweep actually did — junk removed AND dirty spellings
+        // merged (AA-2) — in-app (banner) and to the console.
+        console.info('[graph] pruneJunkConcepts removed:', removed.length ? removed : '(nothing)', '· merged:', merged.length ? merged : '(nothing)');
+        const all = [...removed, ...merged.map((m) => `merged: ${m}`)];
+        if (!cancelled && all.length) setPruned(all);
       } catch {}
     })();
     return () => { cancelled = true; };
@@ -487,16 +525,25 @@ export default function BookClub() {
       await hydrateVerifyCache();
       const patches = {};
       let limited = false;
+      // AA-2: a failed lookup is REPORTED, not swallowed. 22 of 26 books had no
+      // fullTitle and no catalog lookup had EVER cached (aether_bookverify_v1
+      // absent): every attempt was failing into an empty catch, so "could not
+      // retrieve" looked identical to "nothing to do".
+      const failures = [];
       for (const b of targets) {
         if (cancelled) return;
         try {
-          const { matches, confident, rateLimited } = await verifyBookCached({ title: b.title, author: b.author });
+          const { matches, confident, rateLimited, attempts } = await verifyBookCached({ title: b.title, author: b.author });
           if (rateLimited) { limited = true; break; }        // stop — don't mark tried
+          const errs = (attempts || []).filter((a) => a.error);
+          if (!matches.length && errs.length) { failures.push(`${b.title}: ${errs.map((a) => `${a.source} — ${a.error}`).join('; ')}`); continue; } // could not retrieve ≠ no match
           patches[b.id] = confident && matches[0] ? { ...toVerifiedRecord(matches[0]), backfillTried: true } : { backfillTried: true };
-        } catch { /* network blip: leave untried so it retries next session */ }
+        } catch (e) { failures.push(`${b.title}: ${e?.message || 'lookup failed'}`); }
       }
       if (cancelled) return;
-      setBackfillErr(limited ? 'The book catalog is rate-limiting lookups right now. Your books are fine — their catalog details will fill in when you retry.' : '');
+      if (failures.length) console.warn('[backfill] catalog lookups failed:', failures);
+      setBackfillErr(limited ? 'The book catalog is rate-limiting lookups right now. Your books are fine — their catalog details will fill in when you retry.'
+        : failures.length ? `Catalog lookups failed for ${failures.length} book${failures.length === 1 ? '' : 's'} — first: ${failures[0]}. Nothing was changed; retry to fill in catalog details.` : '');
       if (!Object.keys(patches).length) return;
       setBooks((prev) => {
         const nb = prev.map((x) => (patches[x.id] ? { ...x, ...patches[x.id] } : x));
@@ -570,6 +617,35 @@ export default function BookClub() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedBook?.id]);
+
+  // AA-2: apply ALREADY-CACHED TOCs to every book on library load — read-only.
+  // 13 usable catalog TOCs sat in the ground-book cache for weeks while only the 3
+  // books CB had opened carried one; every other guide fell back to the framework
+  // format. groundBookCached never spends: it probes that the deployed function
+  // honours cacheOnly first, and a cache miss returns without a lookup.
+  const tocApplyRan = TOC_APPLY_SESSION; // once per page session, not per mount
+  const [tocApplied, setTocApplied] = useState(null); // { applied:[titles], checked } | null
+  useEffect(() => {
+    if (tocApplyRan.current || !books.length) return;
+    const targets = books.filter((b) => !b.retrievedTOC && !b.userGrounding);
+    if (!targets.length) return;
+    tocApplyRan.current = true;
+    (async () => {
+      const patches = {}; const applied = [];
+      for (const b of targets) {
+        const r = await groundBookCached({ title: b.fullTitle || b.title, author: (b.authors || []).join(', ') || b.author });
+        if (r?.unsupported) return; // older function deployed — do nothing, spend nothing
+        if (r && Array.isArray(r.toc) && usableEntries(typeTOC(r.toc))) {
+          patches[b.id] = { retrievedTOC: { toc: r.toc.join('\n'), source: r.source || 'catalog', sourceLabel: r.sourceLabel || 'Library catalog' }, retrievalState: 'found' };
+          applied.push(b.title);
+        }
+      }
+      if (!applied.length) { setTocApplied({ applied: [], checked: targets.length }); return; }
+      const nb = booksRef.current.map((x) => (patches[x.id] && !x.retrievedTOC ? { ...x, ...patches[x.id] } : x));
+      if (await persist(nb)) setTocApplied({ applied, checked: targets.length });
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [books.length]);
 
   const confirmVerification = async () => {
     const m = verify.matches[verify.idx];
@@ -654,10 +730,15 @@ export default function BookClub() {
   };
 
   // ── Chapter dives + per-chapter progress (awaited/revert) ──────────────────
-  const persistChapterDives = async (next) => {
-    const prev = chapterDives; setChapterDives(next);
+  const persistChapterDives = async (nextLocal) => {
+    // Same cross-device merge as persistGuide: server map, then the latest local.
+    let remote = null;
+    try { remote = await hydrate(CHAPTER_DIVES_KEY); } catch { /* offline */ }
+    const next = { ...(remote && typeof remote === 'object' ? remote : {}) };
+    for (const [bid, m] of Object.entries(nextLocal)) next[bid] = { ...(next[bid] || {}), ...m };
+    const prev = divesRef.current; divesRef.current = next; setChapterDives(next);
     const r = await writeThrough(CHAPTER_DIVES_KEY, next);
-    if (!r.localOk) { setChapterDives(prev); return false; }
+    if (!r.localOk) { divesRef.current = prev; setChapterDives(prev); return false; }
     return true;
   };
   const toggleChapterRead = async (ch) => {
@@ -696,7 +777,7 @@ export default function BookClub() {
       const chSubject = `${selectedBook.title} — ${ch.title}`;
       const assessment = buildAssessment({ subject: chSubject, gate: null, grounding: bookGrounding(selectedBook) });
       const dive = { body, citations, provider, lens, chapter: ch.title, n: ch.n, structureTier: tier, assessment, retrieval: { items, attempt: null }, createdAt: Date.now(), ...stampVersion('studyGuide') };
-      await persistChapterDives({ ...chapterDives, [bid]: { ...(chapterDives[bid] || {}), [key]: dive } });
+      await persistChapterDives({ ...divesRef.current, [bid]: { ...(divesRef.current[bid] || {}), [key]: dive } });
       // Mark dived in progress.
       const cur = chapterState(chapterProgress[bid], ch, legacy) || {};
       const nextProg = { ...chapterProgress, [bid]: { ...(chapterProgress[bid] || {}), [key]: { ...cur, dived: true } } };
@@ -707,16 +788,16 @@ export default function BookClub() {
       // retrieval attempt (phase 6), never from having generated something.
       logConcept({ topic: chSubject, source: selectedBook.title, module: 'books', refs: [selectedBook.title, `Ch. ${ch.n}`] });
     } catch (e) {
-      await persistChapterDives({ ...chapterDives, [bid]: { ...(chapterDives[bid] || {}), [key]: { body: `Couldn't generate this chapter dive. ${e?.message || 'Providers unavailable.'}`, error: true, createdAt: Date.now() } } });
+      await persistChapterDives({ ...divesRef.current, [bid]: { ...(divesRef.current[bid] || {}), [key]: { body: `Couldn't generate this chapter dive. ${e?.message || 'Providers unavailable.'}`, error: true, createdAt: Date.now() } } });
     }
     setChapterLoading(null);
   };
 
   // Phase 6: persist a retrieval attempt onto its chapter dive.
   const saveChapterAttempt = async (bid, key, attempt) => {
-    const d = chapterDives[bid]?.[key];
+    const d = divesRef.current[bid]?.[key];
     if (!d) return;
-    await persistChapterDives({ ...chapterDives, [bid]: { ...(chapterDives[bid] || {}), [key]: { ...d, retrieval: { ...(d.retrieval || {}), attempt } } } });
+    await persistChapterDives({ ...divesRef.current, [bid]: { ...(divesRef.current[bid] || {}), [key]: { ...d, retrieval: { ...(d.retrieval || {}), attempt } } } });
   };
 
   // Per-book lens, defaulting to Both. Persist through the awaited/revert path so
@@ -972,37 +1053,66 @@ export default function BookClub() {
       // Recompute the tier ceiling now that the web pass has (maybe) run — a
       // retrieved web thesis is `reported`-grade grounding even with no description.
       grounding.tier = groundingTier({ userGrounding: ug, retrievedTOC: rtoc, hasContents: !!(grounding.description || grounding.webThesis) });
-      // Stream it: a 6000-token guide runs for tens of seconds, so we show it
-      // building (and, critically, streaming means it can't hit a single blocking
-      // wall-clock abort mid-generation). The trailing ---CARDS--- JSON is hidden
-      // from the live view; callClaude still returns the full text to parse.
-      let acc = '';
-      // The inventory is recomputed WITH the grounding actually obtained, and its
-      // record (items missed before) feeds the prompt — the loop.
+      // AA-2: generation in parts so a long book can't truncate the honesty layer.
+      //   1. FRAME (thesis, frameworks, scenarios, prompts, field summary, the
+      //      depth's rigor sections incl. Sources/Evidence, the retrieval items) —
+      //      generated FIRST, so those sections exist whatever happens later.
+      //   2. CHAPTER WALK in chunks of ≤ CHUNK_MAX chapters, by the TOC's Parts.
+      //   3. Per-chapter tiers enforced by code; provenance written by code.
+      //   4. Completeness checked; an incomplete guide is saved AS incomplete.
+      //   5. Saved immediately — before the read-next call (a finished-looking
+      //      guide used to sit unsaved through a second AI call).
       const assessment = buildAssessment({ subject: selectedBook.title, gate, grounding: bookGrounding(selectedBook, { webThesis: grounding.webThesis }) });
       const inv = inventoryPrompt(assess({ subject: selectedBook.title }));
-      const reply = await callClaude({
+      const hasTOC = !!usableEntries(tocEntries) && tocChapters.length > 0;
+      const stops = [];
+      let acc = '';
+      const frameReply = await callClaude({
         system: SYSTEM_LEARNING,
-        messages: [{ role: 'user', content: `${buildGuidePrompt(selectedBook, lensClauseOf(lens), guidePersonalSection(selectedBook, grounding), grounding, useDepth)}${inv ? `\n\n${inv}` : ''}` }],
-        // High ceiling — a real six-section guide plus 8–10 cards. The old 1500
-        // cap is why this produced stubs.
+        messages: [{ role: 'user', content: `${buildGuidePrompt(selectedBook, lensClauseOf(lens), guidePersonalSection(selectedBook, grounding), grounding, useDepth, { frameOnly: hasTOC })}${inv ? `\n\n${inv}` : ''}` }],
         maxTokens: 6000,
         job: 'reason',
         onProvider: (p) => { provider = p; setResultProvider(p); },
         onToken: (t) => { acc += t; setResult(streamBody(acc)); },
+        onStop: ({ stopReason }) => stops.push({ part: 'frame', stop: stopReason }),
       });
-      const { body: rawBody, items } = splitRetrieval(reply);
-      // Enforce the tier ceiling. `verified` is honest ONLY when the reader
-      // supplied a copy from the book (grounding.tier === 'verified'); otherwise
-      // cap at 'reported' (grounded) or 'inferred'. A model over-claims however
-      // firmly the prompt forbids it — this rewrite is the guarantee.
-      const capped = capTierMarkers(rawBody, grounding.tier, { reportedSource: grounding.fullTitle || selectedBook.title });
-      // The referent check — strict: every [reported: X] must name something that
-      // was supplied or retrieved; recall of the author's other work drops to
-      // [inferred] with its reason kept on the citations line.
+      const { body: frameBody, items } = splitRetrieval(frameReply);
+      let chapterGuide = '';
+      if (hasTOC) {
+        const chunks = chunkChapters(tocEntries);
+        const hasParts = chunks.some((c) => c.part);
+        const structureTier = tocIsUser ? 'verified' : 'reported';
+        const structureSource = tocIsUser ? 'your copy' : (grounding.tocSourceLabel || 'table of contents');
+        for (let ci = 0; ci < chunks.length; ci++) {
+          const ck = chunks[ci];
+          setResult(`${streamBody(frameBody)}\n\n## Chapter Guide\n${chapterGuide}\n\n*Writing chapters ${ck.chapters[0].n}–${ck.chapters[ck.chapters.length - 1].n} of ${tocChapters.length}…*`);
+          let part = '';
+          try {
+            part = await callClaude({
+              system: SYSTEM_LEARNING,
+              messages: [{ role: 'user', content: buildChapterChunkPrompt(selectedBook, grounding, ck, lensClauseOf(lens), { index: ci, count: chunks.length, hasParts }) }],
+              maxTokens: 4000,
+              job: 'reason',
+              onStop: ({ stopReason }) => stops.push({ part: `chapters ${ck.chapters[0].n}–${ck.chapters[ck.chapters.length - 1].n}`, stop: stopReason }),
+            });
+          } catch (e) {
+            stops.push({ part: `chapters ${ck.chapters[0].n}–${ck.chapters[ck.chapters.length - 1].n}`, stop: 'error', detail: e?.message });
+          }
+          // Structure keeps the TOC's tier; substance is capped to inferred
+          // (verified only where the reader supplied the text).
+          chapterGuide += `\n${enforceChapterTiers(part, { structureTier, structureSource, substanceCeiling: grounding.userMaterial ? 'verified' : 'inferred' })}\n`;
+        }
+      }
+      const assembled = assembleGuide({ frame: frameBody, chapterGuide: hasTOC ? chapterGuide : '', note: availabilityNote({ ...grounding, webSourceCount: thesisEv?.results?.length || 0 }) });
+      // Level cap, then the referent check (strict) over the whole guide.
+      const capped = capTierMarkers(assembled, grounding.tier, { reportedSource: grounding.fullTitle || selectedBook.title });
       const { text: body, report: citations } = verifyCitations(capped, bookReferents(selectedBook, { evidence: grounding.webThesis ? thesisEv : null }));
+      const completeness = assessCompleteness({ body, depth: useDepth, hasTOC, expectedChapters: tocChapters, stops, items });
       setResult(body);
       setGuideCards(items.length);
+      const guideRecord = { bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth: useDepth, provider, body, citations, ceiling: grounding.tier, cards: 0, assessment, retrieval: { items, attempt: null }, incomplete: completeness.complete ? null : completeness, stops, readNext: [], verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis || hasTOC), createdAt: Date.now(), ...stampVersion('studyGuide') };
+      // Save NOW — not after the read-next call.
+      await persistGuide(guideRecord);
       // Networked read-next; if the model returns nothing parseable, fall back to
       // the curated graph recommender so the guide always ships a reading map.
       let recs = await generateReadNext(selectedBook, grounding);
@@ -1014,12 +1124,7 @@ export default function BookClub() {
         } catch {}
       }
       setReadNext(recs);
-      // Persist the guide so it survives a refresh (regenerable, never lost).
-      // Awaited/revert: a failed on-device write surfaces an error, doesn't vanish.
-      // `ceiling` = the tier the grounding actually earned (generation already capped
-      // the body to it); the render passes it to MD so only a reader-copy guide can
-      // show a [verified] chip.
-      await persistGuide({ bookId: selectedBook.id, bookTitle: selectedBook.title, lens, depth: useDepth, provider, body, citations, ceiling: grounding.tier, cards: 0, assessment, retrieval: { items, attempt: null }, readNext: recs, verified: !!selectedBook.verified, postCutoff: !!selectedBook.postCutoff, grounded: !!(grounding.description || grounding.webThesis), createdAt: Date.now(), ...stampVersion('studyGuide') });
+      if (recs.length) await persistGuide({ ...guideRecord, readNext: recs });
       // Exposure only — no confidence. Confidence comes from the retrieval attempt.
       logConcept({ topic: selectedBook.title, source: selectedBook.title, module: 'books', refs: selectedBook.author ? [selectedBook.author] : [] });
       // Each framework the guide names becomes its own concept, sharing the book
@@ -1038,12 +1143,25 @@ export default function BookClub() {
 
   // Awaited/revert persistence for the study-guide map. Keeps the optimistic
   // local write; reverts and reports if the on-device write fails.
+  // AA-2: merge into the LATEST guides map (guidesRef), never the snapshot this
+  // generation's closure captured — an overlapping save (another tab/device, a
+  // quick regenerate) used to overwrite the map and silently erase another book's
+  // guide. A failed SERVER write now surfaces too, not just a failed local one.
+  // Cross-DEVICE too: re-read the server map right before the write and merge into
+  // it. Chip War (24 Dec) was saved at 16:03:27 — its framework concept was logged,
+  // which only happens after this save — and erased a minute later by NSD's save
+  // from a map that predated it (a second tab/device). A ref alone can't see
+  // another device's save; the server read can.
   const persistGuide = async (guide) => {
-    const prev = guides;
-    const next = { ...guides, [guide.bookId]: guide };
+    const prev = guidesRef.current;
+    let remote = null;
+    try { remote = await hydrate(STUDY_GUIDES_KEY); } catch { /* offline: merge local only */ }
+    const next = { ...(remote && typeof remote === 'object' ? remote : {}), ...guidesRef.current, [guide.bookId]: guide };
+    guidesRef.current = next;
     setGuides(next);
     const r = await writeThrough(STUDY_GUIDES_KEY, next);
-    if (!r.localOk) { setGuides(prev); setGuideErr('Could not save the study guide on-device — it was not persisted.'); return false; }
+    if (!r.localOk) { guidesRef.current = prev; setGuides(prev); setGuideErr('Could not save the study guide on-device — it was not persisted.'); return false; }
+    if (r.ok === false && r.code !== 'no_storage') { setGuideErr(`Saved on this device, but the server save failed (${r.code || r.status || 'error'}) — it won't appear on your other devices until it syncs.`); return true; }
     setGuideErr('');
     return true;
   };
@@ -1668,6 +1786,14 @@ export default function BookClub() {
                     </div>
                     {isGuide && !loading && savedGuide?.assessment && <AssessBlock assessment={savedGuide.assessment} />}
                     {isGuide && !loading && <CitationLine report={savedGuide?.citations} />}
+                    {/* AA-2: an incomplete guide is never shown as finished. */}
+                    {isGuide && !loading && savedGuide?.incomplete && (
+                      <div className="bc-incomplete" role="alert">
+                        <div className="bc-incomplete-head"><Icon name="AlertTriangle" size={14} aria-hidden="true" /> Generation incomplete — {savedGuide.incomplete.reasons.length} problem{savedGuide.incomplete.reasons.length === 1 ? '' : 's'}</div>
+                        <ul className="bc-incomplete-list">{savedGuide.incomplete.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
+                        <button type="button" onClick={() => generateGuide()} disabled={loading} className="btn btn-primary tap">Regenerate</button>
+                      </div>
+                    )}
                     {!loading && <ReadAloud text={result} id={`guide:${selectedBook.id}:${isGuide ? (savedGuide?.createdAt || 'live') : mode}`} title={selectedBook.title} />}
                     {isGuide
                       ? <ArtifactSections text={result} color="var(--accent-text)" isMobile={isMobile} isDesktop={isDesktop} maxTier={savedGuide?.ceiling || 'reported'} />

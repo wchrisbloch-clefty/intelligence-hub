@@ -39,15 +39,29 @@ const JUNK_LABELS = new Set([
   'field summary', 'read next', 'framework', 'frameworks', 'mental models',
   'scenario', 'scenarios', 'sources', 'friction', 'evidence quality',
   'intellectual lineage', 'where this breaks down', 'disconfirming test',
-  'disconfirming signal', 'warning signs',
+  'disconfirming signal', 'warning signs', 'review horizon', 'worked example (cb\'s world)',
 ]);
-const JUNK_RE = /^(worked example|applied scenario|application prompt|field summary|core thesis|key framework|key concept|what it is|why it matters|where this breaks down|disconfirming (test|signal)|evidence quality|intellectual lineage|read next)\b/i;
+const JUNK_RE = /^(?:(?:cb|cb's|your|the reader's)\s+)?(worked example|applied scenario|application prompt|field summary|core thesis|key framework|key concept|what it is|why it matters|where this breaks down|disconfirming (test|signal)|evidence quality|intellectual lineage|read next)\b/i;
 
 // A "concept" that is really a section header, not knowledge. Used both to reject
 // bad writes and to prune bad reads, so the pattern lives in exactly one place.
+// Labels as the model writes them carry a tier marker and enumeration — "1.
+// **Pseudo-excellence** [reported: …]" — which made the SAME concept arrive under
+// many spellings (12,698 → 16,298 bytes in one K1 day). One normalizer, used by
+// the guard AND the writer.
+export function cleanConceptLabel(topic) {
+  return String(topic || '')
+    .replace(/\[(?:verified|inferred|reported[^\]]*)\]/gi, '')   // tier markers
+    .replace(/^\s*(?:[-*•]|\(?\d{1,3}[.)]|[ivx]{1,5}[.)])\s+/i, '')   // leading enumeration
+    .replace(/[*_`#]/g, '')                                            // markdown emphasis
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function isJunkConcept(topic) {
-  const t = String(topic || '')
+  const t = cleanConceptLabel(topic)
     .trim().toLowerCase()
+    .replace(/^(?:cb|cb's|your|the reader's)\s+/, '') // "CB's Worked Example" → "worked example"
     .replace(/\s*\([^)]*\)\s*$/, '') // drop a trailing "(CB's World)" parenthetical
     .replace(/[:：].*$/, '')          // drop anything after a colon
     .trim();
@@ -77,7 +91,7 @@ const asList = (x) => (Array.isArray(x) ? x : x == null || x === '' ? [] : [x]);
 // right or wrong, a miss is signal). Returns { ok, graph, ...writeResult } so a
 // caller holding app context can setGraph(result.graph) and react to sync.
 export async function logConcept({ topic, source = null, module = null, confidence = null, refs = [] } = {}) {
-  const label = String(topic || '').trim();
+  const label = cleanConceptLabel(topic);
   if (!label) return { ok: false, code: 'no_topic' };
   // Never let a markdown section header become a tracked concept — it would feed
   // back into study-guide context as a fake skill/topic. Reject at the writer.
@@ -138,13 +152,31 @@ export async function pruneJunkConcepts() {
   for (const [k, c] of Object.entries(concepts)) {
     if (isJunkConcept(c?.topic || k)) { removed.push(c?.topic || k); removedKeys.add(k); delete concepts[k]; }
   }
-  if (!removed.length) return { removed: [] };
+  // AA-2: merge dirty spellings ("1. **X** [reported: …]") into their clean label.
+  const merged = [];
+  for (const [k, c] of Object.entries(concepts)) {
+    const clean = cleanConceptLabel(c?.topic || k);
+    const ck = conceptKey(clean);
+    if (!clean || ck === k) continue;
+    const into = concepts[ck] || { id: ck, topic: clean, confidence: null, modules: [], refs: [], sources: [], related: {}, observations: 0, firstSeen: c.firstSeen, lastSeen: c.lastSeen };
+    into.observations = (into.observations || 0) + (c.observations || 0);
+    into.modules = [...new Set([...(into.modules || []), ...(c.modules || [])])];
+    into.refs = [...new Set([...(into.refs || []), ...(c.refs || [])])];
+    into.sources = [...(into.sources || []), ...(c.sources || [])].sort((x, y) => (y.at || 0) - (x.at || 0)).slice(0, 25);
+    into.firstSeen = Math.min(into.firstSeen || Infinity, c.firstSeen || Infinity);
+    into.lastSeen = Math.max(into.lastSeen || 0, c.lastSeen || 0);
+    if (into.confidence == null) into.confidence = c.confidence ?? null;
+    concepts[ck] = into;
+    merged.push(`${c.topic} → ${clean}`);
+    removedKeys.add(k); delete concepts[k];
+  }
+  if (!removed.length && !merged.length) return { removed: [], merged: [] };
   for (const c of Object.values(concepts)) {
     if (c?.related) for (const rk of Object.keys(c.related)) if (removedKeys.has(rk)) delete c.related[rk];
   }
   graph.concepts = concepts;
   const res = await writeThrough(GRAPH_KEY, graph);
-  return { removed, ok: res.ok !== false, ...res };
+  return { removed, merged, ok: res.ok !== false, ...res };
 }
 
 export function getConcept(topic) {

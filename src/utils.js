@@ -520,7 +520,10 @@ function notifyAuthExpired() {
 // passthrough), so a search call streams internally even without onToken. Before
 // this, every non-streaming searchEnabled call parsed SSE as JSON and threw —
 // signals, book/TOC/TED passes and protocol grounding never retrieved anything.
-export async function callClaude({ system, messages, maxTokens = 4096, searchEnabled = false, onToken, job = 'default', onProvider, onSearch }) {
+// onStop({ stopReason }) — why the stream ended ('end_turn', 'max_tokens', …) when the
+// provider reports it (Claude's message_delta). 'max_tokens' = TRUNCATED: callers must
+// treat the artifact as incomplete, never as finished (Batch AA-2).
+export async function callClaude({ system, messages, maxTokens = 4096, searchEnabled = false, onToken, job = 'default', onProvider, onSearch, onStop }) {
   const streaming = !!onToken || searchEnabled;
   const body = { system, messages, max_tokens: maxTokens, stream: streaming, job };
   if (searchEnabled) body.tools = [{ type: 'web_search_20250305', name: 'web_search' }];
@@ -539,6 +542,7 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
     const data = await res.json().catch(() => ({ error: 'AI request failed — retry' }));
     if (!res.ok || data.error) throw new Error(data.error || 'AI request failed — retry');
     if (data.provider) onProvider?.(data.provider);
+    onStop?.({ stopReason: data.stopReason || null });
     return data.text || 'No response.';
   }
 
@@ -553,6 +557,7 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
   let buffer = '';
   let full = '';
   const evidence = { searches: 0, results: [], errors: [], citations: [] };
+  let stopReason = null;
 
   const handleEvent = (raw) => {
     // Each SSE block may have multiple lines; we only care about `data:` JSON.
@@ -566,6 +571,8 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
         if (evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta') {
           full += evt.delta.text;
           onToken?.(evt.delta.text);
+        } else if (evt.type === 'message_delta' && evt.delta?.stop_reason) {
+          stopReason = evt.delta.stop_reason;
         } else if (evt.type === 'content_block_delta' && evt.delta?.type === 'citations_delta') {
           // The API's own span-level proof: a sentence in the answer tied to a
           // retrieved URL. Stronger than matching URLs after the fact.
@@ -604,6 +611,7 @@ export async function callClaude({ system, messages, maxTokens = 4096, searchEna
   if (buffer.trim()) handleEvent(buffer);
 
   if (searchEnabled) onSearch?.(evidence);
+  onStop?.({ stopReason });
   return full || 'No response.';
 }
 
